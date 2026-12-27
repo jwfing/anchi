@@ -4,13 +4,14 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  rmSync,
   readdirSync,
   readFileSync,
   realpathSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -381,6 +382,32 @@ describe('the sbx backend', () => {
     await expect(new SbxBackend(bin).destroy('dev')).rejects.toThrow('SANDBOX_REMOVE_FAILED');
     await new SbxBackend(bin).destroy('gone');
   });
+});
+
+it('downloads one tool at a time and once, also for tasks that start together', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'anchi-tools-'));
+  const tool = (name: string) => ({
+    name,
+    version: '1',
+    url: name,
+    sha256: createHash('sha256').update(name).digest('hex'),
+  });
+  let active = 0;
+  const asked: string[] = [];
+  const cache = new ToolCache(dir, async (url) => {
+    asked.push(url);
+    expect(++active).toBe(1);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    active--;
+    if (asked.length === 1) throw new Error('offline');
+    return Buffer.from(url);
+  });
+  const tools = [tool('node'), tool('codex')] as never;
+  const [first, ...rest] = [cache.ensure(tools), cache.ensure(tools), cache.ensure(tools)];
+  await expect(first).rejects.toThrow('offline');
+  await Promise.all(rest);
+  expect(asked).toEqual(['node', 'node', 'codex']);
+  rmSync(dir, { recursive: true });
 });
 
 it('downloads in ranges, goes on where a part broke off, and copes without ranges', async () => {

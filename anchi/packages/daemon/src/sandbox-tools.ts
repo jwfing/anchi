@@ -56,7 +56,7 @@ export function sandboxTools(runtime: SandboxRuntimeId, arch: ToolArch, root = R
 const CONNECTIONS = 16;
 const PART = 4 * 1024 * 1024;
 /** A connection without data for this long is dropped, and its part goes on over another. */
-const STALL_MS = 10_000;
+const STALL_MS = 30_000;
 /** Failures in a row without a byte in between. */
 const ATTEMPTS = 4;
 const DOWNLOAD_MS = 15 * 60_000;
@@ -156,18 +156,28 @@ export class ToolCache {
     return tools.every((tool) => existsSync(this.path(tool)));
   }
 
-  async ensure(tools: Tool[]): Promise<void> {
-    await Promise.all(
-      tools.map(async (tool) => {
-        if (existsSync(this.path(tool))) return;
-        const body = await this.fetch(tool.url, TOOL_MAX, 'SANDBOX_TOOL');
-        const digest = createHash('sha256').update(body).digest('hex');
-        if (digest !== tool.sha256) throw new GuestError('SANDBOX_TOOL_CHECKSUM', tool.name);
-        mkdirSync(this.dir, { recursive: true, mode: 0o700 });
-        const temporary = `${this.path(tool)}.${process.pid}`;
-        writeFileSync(temporary, body, { mode: 0o600 });
-        renameSync(temporary, this.path(tool));
-      }),
-    );
+  /**
+   * One download at a time, over all tasks: side by side, a large archive's connections leave
+   * the next one's without data until they time out. A task that waited finds the file here.
+   */
+  ensure(tools: Tool[]): Promise<void> {
+    const mine = this.last.then(async () => {
+      for (const tool of tools) await this.get(tool);
+    });
+    this.last = mine.catch(() => {});
+    return mine;
+  }
+
+  private last: Promise<void> = Promise.resolve();
+
+  private async get(tool: Tool): Promise<void> {
+    if (existsSync(this.path(tool))) return;
+    const body = await this.fetch(tool.url, TOOL_MAX, 'SANDBOX_TOOL');
+    const digest = createHash('sha256').update(body).digest('hex');
+    if (digest !== tool.sha256) throw new GuestError('SANDBOX_TOOL_CHECKSUM', tool.name);
+    mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    const temporary = `${this.path(tool)}.${process.pid}`;
+    writeFileSync(temporary, body, { mode: 0o600 });
+    renameSync(temporary, this.path(tool));
   }
 }
