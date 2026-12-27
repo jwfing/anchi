@@ -57,8 +57,9 @@ export function environmentNote(agent: TaskAgent): string {
       );
     if (level === 'comment')
       lines.push(
-        `This task may read GitHub and comment on ${agent.step!.commentOn}, nothing else: pushing, ` +
-          'approving, merging and editing are refused. Comment over the REST API: ' +
+        `This task may read everything on GitHub, any repository and pull request, and may comment on ${agent.step!.commentOn} ` +
+          'only. Every other write is refused: commenting elsewhere, pushing, approving, merging, ' +
+          'editing. Comment over the REST API: ' +
           '`gh api repos/OWNER/REPO/pulls/N/reviews -f event=COMMENT -f body=…`, or ' +
           '`gh api repos/OWNER/REPO/issues/N/comments -f body=…` (`gh pr comment` and ' +
           '`gh pr review` do not work). The comment appears under the name of the user who ' +

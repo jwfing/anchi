@@ -93,20 +93,27 @@ async function checksOf(
   read: (path: string) => Promise<unknown>,
 ): Promise<PullRequestFacts['checks']> {
   const results: ('pending' | 'success' | 'failure')[] = [];
-  for (let page = 1, seen = 0; ; page++) {
+  const all: Json[] = [];
+  for (let page = 1; ; page++) {
     const part = object(await read(`/commits/${head}/check-runs?per_page=${PAGE}&page=${page}`));
     const runs = list(part.check_runs);
-    for (const run of runs)
-      results.push(
-        run.status !== 'completed'
-          ? 'pending'
-          : PASSED.has(String(run.conclusion))
-            ? 'success'
-            : 'failure',
-      );
-    seen += runs.length;
-    if (seen >= Number(part.total_count)) break;
-    if (!runs.length || seen >= CHECKS_MAX) throw new Error('GITHUB_UNEXPECTED');
+    all.push(...runs);
+    if (all.length >= Number(part.total_count)) break;
+    if (!runs.length || all.length >= CHECKS_MAX) throw new Error('GITHUB_UNEXPECTED');
+  }
+  const name = (run: Json) => JSON.stringify([(run.app as Json | null)?.id, run.name]);
+  for (const run of all) {
+    // Cancelled because another took its place: that one counts. A failure always does.
+    const replaced = (other: Json) =>
+      name(other) === name(run) && Number(other.id) > Number(run.id);
+    if (run.conclusion === 'cancelled' && all.some(replaced)) continue;
+    results.push(
+      run.status !== 'completed'
+        ? 'pending'
+        : PASSED.has(String(run.conclusion))
+          ? 'success'
+          : 'failure',
+    );
   }
   // The older commit statuses, which some CI still uses. Combined, `pending` also means none.
   const status = object(await read(`/commits/${head}/status`));

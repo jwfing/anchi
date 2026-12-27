@@ -56,6 +56,18 @@ it('reads the head, state and checks of a pull request', async () => {
   expect(await checks({ runs: [run('success'), run(null)] })).toBe('pending');
   expect(await checks({ runs: [run(null), run('cancelled')] })).toBe('failure');
   expect(await checks({ runs: [], status: { state: 'error', total_count: 1 } })).toBe('failure');
+  // A cancelled run counts unless a newer one of the same check took its place.
+  const named = (id: number, conclusion: string | null, name = 'ci') => ({
+    ...run(conclusion),
+    id,
+    name,
+    app: { id: 1 },
+  });
+  expect(await checks({ runs: [named(2, 'success'), named(1, 'cancelled')] })).toBe('success');
+  expect(await checks({ runs: [named(2, null), named(1, 'cancelled')] })).toBe('pending');
+  expect(await checks({ runs: [named(1, 'success'), named(2, 'cancelled')] })).toBe('failure');
+  expect(await checks({ runs: [named(2, 'success', 'x'), named(1, 'cancelled')] })).toBe('failure');
+  expect(await checks({ runs: [named(2, 'success'), named(1, 'failure')] })).toBe('failure');
   // One failure on the second page still counts.
   expect(await checks({ runs: [...Array(100).fill(run('success')), run('failure')] })).toBe(
     'failure',
