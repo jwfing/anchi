@@ -230,6 +230,13 @@ refuses it. A task's saved home is the agent's own data: it is scanned by the se
 credentials when the cell closes, never unpacked on the computer, and given back to that task only.
 A credential is never added to a request without TLS.
 
+A [workflow](docs/WORKFLOWS.md) step replaces its agent's grants with the access its file names, and
+the services hold the sandbox to it: `read` and `comment` refuse every other write outright, and a
+request whose effect cannot be read for certain counts as a write. The workflow believes only what
+the awaited task hands in through its own channel, checked against the step's fields, and what the
+services read from GitHub; replies and comments decide nothing. An approval is still an agent's
+judgement: text in a change can mislead the reviewer. A level covers a connector, not a repository.
+
 Credential isolation holds for what passes the proxy: a sandboxed command sees placeholders and
 never a stored credential. It does not hold for content, and not for a tool the runtime runs
 outside the sandbox. The vault's key, while unlocked, is in the services process's memory, and

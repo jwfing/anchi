@@ -49,6 +49,7 @@ export interface SandboxCell {
   ask: string[];
   egress?: string[];
   highRiskDisabled?: string[];
+  access?: { levels: Record<string, 'read' | 'comment'>; commentOn: string | null };
 }
 
 const RELAY_READY_MS = 30_000;

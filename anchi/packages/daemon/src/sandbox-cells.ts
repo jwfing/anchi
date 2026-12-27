@@ -211,7 +211,7 @@ export class SandboxCells {
   private parse(args: string[]): SandboxCell {
     const [task = '', agent = '', image, hash, connectors = '-', sandbox, runtime, ask = '-'] =
       args;
-    const [egress = '-', , highRisk = '-'] = args.slice(8);
+    const [egress = '-', , highRisk = '-', , access] = args.slice(8);
     const list = (v: string) => (v === '-' || !v ? [] : v.split(','));
     if (!NAME.test(task) || !NAME.test(agent)) throw new GuestError('BAD_TASK');
     if (hash !== 'base') throw new GuestError('SANDBOX_IMAGE_UNSUPPORTED', image);
@@ -230,6 +230,13 @@ export class SandboxCells {
       ...(egress === '-'
         ? {}
         : { egress: JSON.parse(Buffer.from(egress, 'base64url').toString()) as string[] }),
+      ...(access
+        ? {
+            access: JSON.parse(
+              Buffer.from(access, 'base64url').toString(),
+            ) as SandboxCell['access'],
+          }
+        : {}),
     };
   }
 
@@ -478,7 +485,7 @@ export class SandboxCells {
       await this.save(task, box);
       if (!this.exists(task)) this.dropHome(task);
     } catch (err) {
-      if (!this.exists(task)) return;
+      if (!this.exists(task)) return this.dropHome(task);
       const reason = (err as Error).message;
       if (await box.backend.exists(box.id).catch(() => true)) {
         this.log(`the home of ${task} was not saved, sandbox ${box.id} is kept: ${reason}`);
@@ -701,6 +708,7 @@ export function hostRegistrar(client: Pick<ControlClient, 'call'>): SandboxRegis
           ask: cell.ask as Connector[],
           high_risk_disabled: cell.highRiskDisabled ?? [],
           egress: cell.egress ?? null,
+          ...(cell.access ? { access: cell.access.levels, comment_on: cell.access.commentOn } : {}),
         }) as ReturnType<SandboxRegistrar['register']>;
       try {
         return await register();

@@ -252,6 +252,8 @@ export interface CellStart {
   accounts?: Record<string, string>;
   /** High-risk entries that do not wait for approval in this cell, by id. */
   highRiskDisabled?: string[];
+  /** Connectors held to less than their credential allows; only task sandboxes enforce it. */
+  access?: { levels: Record<string, 'read' | 'comment'>; commentOn: string | null };
 }
 
 export interface PollItem {
@@ -298,6 +300,10 @@ export class Guest {
     }
     const auto = (c.auto ?? []).filter((x) => c.connectors.includes(x)).join(',');
     if (!/^((x|reddit)(,(x|reddit))?)?$/.test(auto)) throw new Error('invalid auto services');
+    const access =
+      c.access && Object.keys(c.access.levels).length
+        ? Buffer.from(JSON.stringify(c.access)).toString('base64url')
+        : '';
     return this.transport.spawn([
       'anchi-cell',
       'start',
@@ -313,8 +319,10 @@ export class Guest {
       accounts,
       // Only when set, so a guest installed before high-risk exceptions per agent still starts;
       // an older guest refuses an agent whose X or Reddit posts are automatic (USAGE).
-      ...(highRisk || auto ? [highRisk || '-'] : []),
-      ...(auto ? [auto] : []),
+      ...(highRisk || auto || access ? [highRisk || '-'] : []),
+      ...(auto || access ? [auto || '-'] : []),
+      // A guest whose proxy cannot enforce it refuses the argument (USAGE): no cell starts.
+      ...(access ? [access] : []),
     ]);
   }
 

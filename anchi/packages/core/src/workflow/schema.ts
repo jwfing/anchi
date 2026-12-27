@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { connectorSchema, idSchema } from '../config/schema.ts';
+import { connectorSchema, idSchema, PROXY_CONNECTORS } from '../config/schema.ts';
 import { exprPaths, templateExprs } from './expr.ts';
 
 const name = z
@@ -55,7 +55,15 @@ const transitionSchema = z
 const stateSchema = z.strictObject({
   run: runSchema.optional(),
   /** Facts about a pull request read by Anchi itself, not reported by an agent. */
-  check: z.strictObject({ pullRequest: expr }).optional(),
+  check: z
+    .strictObject({
+      pullRequest: expr,
+      /** Files whose change is reported in `result.protected`: paths, or folders ending in "/". */
+      protected: z.array(z.string().min(1).max(300)).max(200).default([]),
+      /** How long to wait for the checks to finish. */
+      minutes: z.number().int().min(0).max(1440).default(60),
+    })
+    .optional(),
   set: z.record(name, scalar).optional(),
   next: z.array(transitionSchema).min(1).max(20),
 });
@@ -128,6 +136,9 @@ export const workflowSchema = z
       if (Object.hasOwn(run.result, 'ok'))
         issue([...at, 'run', 'result', 'ok'], '"ok" is reserved');
       for (const [connector, level] of Object.entries(run.access)) {
+        if (level !== 'read' && level !== 'comment') continue;
+        if (!(PROXY_CONNECTORS as readonly string[]).includes(connector))
+          issue([...at, 'run', 'access', connector], 'only ask and write are enforced for it');
         if (level !== 'comment') continue;
         if (connector !== 'github')
           issue([...at, 'run', 'access', connector], 'comment is for github');

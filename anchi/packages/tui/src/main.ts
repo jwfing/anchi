@@ -29,6 +29,7 @@ import type {
   Notifications,
   SetupAction,
   TaskRow,
+  WorkflowRun,
 } from '@anchi/protocol';
 import { TOKEN_CONNECTOR_IDS, type TokenConnectorId } from '@anchi/protocol';
 import type { HostStatus, RuntimeId } from '@anchi/protocol';
@@ -463,6 +464,99 @@ program
       if (!r.clean) process.exitCode = 1;
     });
   });
+
+const workflowLine = (r: WorkflowRun) =>
+  `${r.status.padEnd(10)} ${r.id}  ${r.workflow.padEnd(16)} ${r.state ?? '-'}${
+    r.reason ? `  ${sanitizeLine(r.reason).slice(0, 200)}` : ''
+  }`;
+
+const workflowCmd = program
+  .command('workflow')
+  .description('Workflows of agents, from ~/.anchi/workflows, and their runs');
+workflowCmd.action(() =>
+  withClient(async (client) => {
+    const list = await client.call('workflows.list');
+    if (!list.length)
+      return console.log(`no workflows; add a file to ${layout.workflowsDir} (docs/WORKFLOWS.md)`);
+    for (const w of list) {
+      const input = w.input.map((i) => (i.required ? i.name : `[${i.name}]`)).join(' ');
+      console.log(`${w.id.padEnd(20)} ${sanitizeLine(w.description)}  input: ${input || 'none'}`);
+      if (w.error) console.log(styleText('red', w.error));
+    }
+  }),
+);
+workflowCmd
+  .command('start <workflow>')
+  .description('Start a run; it goes on in the daemon')
+  .option(
+    '-i, --input <name=value>',
+    'an input of the workflow; repeat for more',
+    (value: string, all: string[]) => [...all, value],
+    [] as string[],
+  )
+  .action((workflow: string, opts: { input: string[] }) => {
+    const input: Record<string, string> = {};
+    for (const pair of opts.input) {
+      const at = pair.indexOf('=');
+      if (at < 1) fail('--input takes name=value');
+      input[pair.slice(0, at)] = pair.slice(at + 1);
+    }
+    return withClient(async (client) => {
+      const run = await client.call('workflows.start', { workflow, input });
+      console.log(workflowLine(run));
+      if (run.status !== 'running') process.exitCode = 1;
+    });
+  });
+workflowCmd
+  .command('runs')
+  .description('List runs, newest first')
+  .option('--json', 'Print the run array as JSON')
+  .action((opts: { json?: boolean }) =>
+    withClient(async (client) => {
+      const runs = await client.call('workflows.runs', {});
+      if (opts.json) return console.log(jsonOut(runs));
+      for (const r of runs) console.log(workflowLine(r));
+    }),
+  );
+workflowCmd
+  .command('show <run>')
+  .description("A run's steps, their tasks and its values")
+  .option('--json', 'Print the run as JSON')
+  .action((runId: string, opts: { json?: boolean }) =>
+    withClient(async (client) => {
+      const run = await client.call('workflows.get', { runId });
+      if (opts.json) return console.log(jsonOut(run));
+      console.log(workflowLine(run));
+      for (const s of run.steps)
+        console.log(
+          `  ${new Date(s.startedAt).toLocaleString()}  ${s.state.padEnd(20)} ${s.task ?? 'check'}`,
+        );
+      for (const [name, value] of Object.entries(run.vars))
+        console.log(`  ${name} = ${sanitizeLine(JSON.stringify(value) ?? '').slice(0, 300)}`);
+    }),
+  );
+workflowCmd
+  .command('cancel <run>')
+  .description('End a run and cancel the task it waits for')
+  .action((runId: string) =>
+    withClient(async (client) =>
+      console.log(workflowLine(await client.call('workflows.cancel', { runId }))),
+    ),
+  );
+workflowCmd
+  .command('resume <run>')
+  .description('Run the last step of a stopped run again, or another of its steps')
+  .option('--at <state>', 'the step to run instead')
+  .option('--note <text>', "added to the request of the step's agent")
+  .action((runId: string, opts: { at?: string; note?: string }) =>
+    withClient(async (client) =>
+      console.log(
+        workflowLine(
+          await client.call('workflows.resume', { runId, state: opts.at, note: opts.note }),
+        ),
+      ),
+    ),
+  );
 
 const skillsCmd = program.command('skills').description('Skills agents can use');
 skillsCmd.action(() =>

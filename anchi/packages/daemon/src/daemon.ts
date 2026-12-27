@@ -122,6 +122,7 @@ import {
 } from './settings.ts';
 import { type SkillRemote, SkillStore } from './skills.ts';
 import { TriggerRunner } from './triggers.ts';
+import { type PullRequestCheck, WorkflowRuns } from './workflows.ts';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 
@@ -153,6 +154,8 @@ export interface DaemonOptions {
   quiet?: boolean;
   /** How long a task waits for a free cell (tests). */
   roomWaitMs?: number;
+  /** How often a workflow reads a pull request whose checks are pending (default a minute). */
+  workflowPollMs?: number;
   idleMs?: number;
   turnTimeoutMs?: number;
   /** Host commands of setup steps and of connector imports (tests replace them). */
@@ -226,6 +229,7 @@ function connectorSecret(p: unknown): ConnectorSecret {
 export class Daemon {
   readonly store: Store;
   readonly hub: Hub;
+  readonly workflows: WorkflowRuns;
   readonly guest: Guest;
   readonly vm: VmTransport;
   readonly proposals: Proposals;
@@ -792,6 +796,7 @@ export class Daemon {
         agent.id === BUILDER_ID
           ? `${builderInventoryText(await this.inventory(), this.builderAgents(), text)}\n\n${text}`
           : text,
+      submitResult: (id, result) => this.workflows.submit(id, result),
       onPolicyApproval: (task, connector, id) =>
         this.approvals.addPolicy(this.guest, task, connector, id),
       log: this.log,
@@ -799,6 +804,32 @@ export class Daemon {
       builtins: [
         { id: BUILDER_ID, agent: (runtime) => builderAgent(runtime ?? this.builderRuntime()) },
       ],
+    });
+    this.workflows = new WorkflowRuns({
+      layout: opts.layout,
+      store: this.store,
+      createTask: (agent, text, step) => this.hub.createTask(agent, text, 'workflow', step),
+      sendTask: (id, text, step) => {
+        this.store.setTaskStep(id, step);
+        return this.hub.sendTask(id, text);
+      },
+      retryTask: (id) => this.hub.retryTask(id),
+      cancelTask: (id) => this.hub.cancelTask(id),
+      wait: (id) => this.hub.wait(id),
+      pullRequest: async (ref, paths) => {
+        if (!(this.vm instanceof HostTransport)) throw new Error('HOST_PLACEMENT_ONLY');
+        return (await this.vm.client.call(
+          { op: 'github.pull', ref, protected: paths },
+          180_000,
+        )) as PullRequestCheck;
+      },
+      changed: (run) => {
+        this.broadcast('workflow', { run });
+        if (run.status !== 'running' && run.status !== 'cancelled' && this.clients.size === 0)
+          this.notify(`Workflow ${run.workflow}: ${run.status}`, run.reason ?? '');
+      },
+      log: this.log,
+      pollMs: opts.workflowPollMs,
     });
     this.team = new TeamCoordinator({
       layout: opts.layout,
@@ -1267,6 +1298,31 @@ export class Daemon {
       if (this.guestOutdated) this.hub.notice(task.id, this.guestWarning());
       return task;
     },
+    'workflows.list': () => this.workflows.list(),
+    'workflows.start': ({ workflow, input }) => {
+      this.noCells();
+      if (input !== undefined && (!input || typeof input !== 'object' || Array.isArray(input)))
+        throw new Error('invalid input');
+      const values = Object.entries(input ?? {}).slice(0, 100);
+      return this.workflows.start(
+        str(workflow, 'workflow', 40),
+        Object.fromEntries(
+          values.map(([k, v]) => [str(k, 'input name', 40), str(v, `input ${k}`, 20_000)]),
+        ),
+      );
+    },
+    'workflows.runs': ({ limit }) =>
+      this.workflows.runs(Math.min(Math.max(Number(limit) || 50, 1), 200)),
+    'workflows.get': ({ runId }) => this.workflows.get(str(runId, 'run id', 40)),
+    'workflows.cancel': ({ runId }) => this.workflows.cancel(str(runId, 'run id', 40)),
+    'workflows.resume': ({ runId, state, note }) => {
+      this.noCells();
+      return this.workflows.resume(
+        str(runId, 'run id', 40),
+        state === undefined ? undefined : str(state, 'state', 40),
+        note === undefined ? undefined : str(note, 'note', 20_000),
+      );
+    },
     'tasks.list': ({ agentId, limit }) =>
       this.store.listTasks(agentId, Math.min(Math.max(Number(limit) || 100, 1), 500)),
     'tasks.get': ({ taskId: id }) => this.hub.getTask(taskId(id)),
@@ -1731,6 +1787,7 @@ export class Daemon {
       .then(() => this.unlockServerVault())
       .then(() => this.refreshSetup());
     this.hub.recoverInterrupted();
+    this.workflows.recoverAll();
     await this.peers.start();
     this.peerTasks.start();
 
@@ -1832,6 +1889,7 @@ export class Daemon {
 
   async stop(): Promise<void> {
     this.stopping = true;
+    this.workflows.stop();
     this.hub.suspend();
     this.worker.stop();
     await this.team.stop();

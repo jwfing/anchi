@@ -715,6 +715,30 @@ export interface DaemonStatus {
   sandboxesLeft?: string[];
 }
 
+/** A workflow file in `~/.anchi/workflows`; `error` when it cannot be used as it is. */
+export interface WorkflowInfo {
+  id: string;
+  description: string;
+  input: { name: string; required: boolean }[];
+  error?: string;
+}
+
+/** One run of a workflow. `needs-you`: it stopped and says why; `workflows.resume` goes on. */
+export interface WorkflowRun {
+  id: string;
+  workflow: string;
+  status: 'running' | 'needs-you' | 'completed' | 'failed' | 'cancelled';
+  /** The step it is at, or was at last. */
+  state: string | null;
+  /** May quote an agent: sanitize for display. */
+  reason: string | null;
+  vars: Record<string, unknown>;
+  /** The steps so far, oldest first; `task` is null for a check Anchi makes itself. */
+  steps: { state: string; task: string | null; startedAt: number }[];
+  createdAt: number;
+  updatedAt: number;
+}
+
 /** Request methods: name → [params, result]. */
 export interface Methods {
   /** Internal execution RPCs. Available on the owner socket, never exposed to a task cell. */
@@ -784,6 +808,15 @@ export interface Methods {
   'tasks.scan': [{ taskId: string }, { clean: boolean; findings: unknown[]; files: number }];
   /** Waits until the task's current turn ends (CLI). */
   'tasks.wait': [{ taskId: string }, TaskRow];
+  'workflows.list': [Record<string, never>, WorkflowInfo[]];
+  /** Starts a run; each step's task gets the access its step names, not its agent's. */
+  'workflows.start': [{ workflow: string; input?: Record<string, string> }, WorkflowRun];
+  'workflows.runs': [{ limit?: number }, WorkflowRun[]];
+  'workflows.get': [{ runId: string }, WorkflowRun];
+  /** Ends a run and cancels the task it waits for. */
+  'workflows.cancel': [{ runId: string }, WorkflowRun];
+  /** Runs the last step of a stopped run again, or the step `state`, adding `note` to its task. */
+  'workflows.resume': [{ runId: string; state?: string; note?: string }, WorkflowRun];
   'setup.status': [Record<string, never>, SetupStatus];
   /** Prepare the guest, vault and one runtime, then import available host logins. Never starts a task. */
   'setup.prepare': [{ runtime: RuntimeId; confirm: true }, SetupStatus];
@@ -901,6 +934,8 @@ export interface Methods {
 export interface Notifications {
   event: { taskId: string; agentId: string; seq?: number; event: RuntimeEvent };
   tasks: { task: TaskRow };
+  /** A workflow run started, moved on or ended. */
+  workflow: { run: WorkflowRun };
   agents: { agents: AgentSummary[] };
   proposal: { proposal: BuilderProposal };
   /** One line of a running setup step's output (host command output; sanitize for display). */

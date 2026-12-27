@@ -108,6 +108,12 @@ export const requestSchema = z.discriminatedUnion('op', [
     allow: z.boolean(),
   }),
   z.strictObject({ op: z.literal('verify'), token, connector }),
+  z.strictObject({
+    op: z.literal('github.pull'),
+    token,
+    ref: z.string().regex(PULL_REQUEST),
+    protected: z.array(z.string().min(1).max(300)).max(100).default([]),
+  }),
   z.strictObject({ op: z.literal('vault.status'), token }),
   z.strictObject({
     op: z.literal('vault.unlock'),

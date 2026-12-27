@@ -2,11 +2,12 @@ import { delegateRefSchema } from '@anchi/protocol';
 import { SERVICE_CONNECTORS, type ResolvedAgent } from '@anchi/core';
 import type { AgentSummary, TaskRow } from '@anchi/protocol';
 import { z } from 'zod';
+import type { TaskStep } from './workflows.ts';
 
 /** What a tool call knows about its caller; established by the daemon, never by the cell. */
 export interface ToolContext {
   task: TaskRow;
-  agent: ResolvedAgent;
+  agent: ResolvedAgent & { step?: TaskStep };
   requestKey?: string;
   signal?: AbortSignal;
 }
@@ -31,6 +32,7 @@ export interface ToolHost {
    */
   blocked(taskId: string): () => void;
   policyApproval(task: TaskRow, connector: string, id: string): Promise<void>;
+  submitResult(taskId: string, result: unknown): { ok: true };
 }
 
 /** The MCP server reports a connector write waiting for approval; not a tool the model sees. */
@@ -108,7 +110,7 @@ export interface AnchiTool<A extends z.ZodType = z.ZodType> {
   description: string;
   args: A;
   /** Whether this agent is offered the tool at all. */
-  available(agent: ResolvedAgent): boolean;
+  available(agent: ToolContext['agent']): boolean;
   run(ctx: ToolContext, args: z.infer<A>, host: ToolHost): Promise<Record<string, unknown>>;
 }
 
@@ -148,6 +150,18 @@ export const BASE_TOOLS: AnchiTool[] = [
           status: a.status,
         })),
     }),
+  }),
+];
+
+export const WORKFLOW_TOOLS: AnchiTool[] = [
+  tool({
+    name: 'anchi_submit_result',
+    description:
+      'Hand in the result of this workflow step, with the fields your request names. Call it once ' +
+      'the work is done; calling it again replaces the result.',
+    args: z.strictObject({ result: z.record(z.string().max(40), z.unknown()) }),
+    available: (agent) => agent.step !== undefined,
+    run: async ({ task }, { result }, host) => host.submitResult(task.id, result),
   }),
 ];
 
@@ -216,7 +230,7 @@ export class ToolDispatcher {
 
   constructor(
     private host: ToolHost,
-    tools: AnchiTool[] = [...BASE_TOOLS, ...DELEGATION_TOOLS],
+    tools: AnchiTool[] = [...BASE_TOOLS, ...DELEGATION_TOOLS, ...WORKFLOW_TOOLS],
   ) {
     for (const t of tools) this.add(t);
   }
@@ -227,7 +241,7 @@ export class ToolDispatcher {
   }
 
   /** Tools offered to an agent, as MCP tool definitions. */
-  list(agent: ResolvedAgent): { name: string; description: string; inputSchema: unknown }[] {
+  list(agent: ToolContext['agent']): { name: string; description: string; inputSchema: unknown }[] {
     return [...this.tools.values()]
       .filter((t) => t.available(agent))
       .map((t) => ({
