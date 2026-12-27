@@ -367,6 +367,37 @@ describe('cells in sandboxes', () => {
     await other.exited();
   });
 
+  it('does not retry a removal while the task is being continued', async () => {
+    const session = new CellSession('dev', start());
+    await session.ready;
+    backend.failSave = true;
+    session.close();
+    await session.exited();
+    backend.failSave = false;
+    calls.length = 0;
+    const again = new CellSession('dev', start());
+    cells.sweep();
+    await expect.poll(() => calls).toContain('save');
+    cells.sweep();
+    await again.ready;
+    expect(calls).toEqual(['save', 'destroy', 'register', 'create', 'restore', 'runner']);
+    again.close();
+    await again.exited();
+  });
+
+  it('says so too when a restart cannot remove a sandbox', async () => {
+    const session = new CellSession('dev', start());
+    await session.ready;
+    backend.failDestroy = true;
+    cells = make();
+    await guest.reap();
+    await expect
+      .poll(() => notices)
+      .toEqual([expect.stringMatching(/^dev: .*could not be removed/)]);
+    session.close();
+    await session.exited();
+  });
+
   it('goes on without a sandbox that is gone', async () => {
     const session = new CellSession('dev', start());
     await session.ready;

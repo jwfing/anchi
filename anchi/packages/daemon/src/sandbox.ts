@@ -231,8 +231,9 @@ export async function startSandbox(
       for (const child of children) child.kill('SIGTERM');
       if (started) await files.save(id);
       await backend.destroy(id);
+      // Not a reason to keep anything: the relay, the only way to that socket, is closed.
       const failed = await unregistered;
-      if (failed) throw failed;
+      if (failed) log(`the proxy identity of ${task} was not removed: ${failed.message}`);
     })());
   try {
     goOn();

@@ -231,25 +231,12 @@ export class SandboxCells {
     const cell = this.parse(args);
     const { task, agent } = cell;
     // The previous sandbox of this task may still be saving its home.
-    const previous = this.live.get(task);
-    if (previous) {
+    for (let previous; (previous = this.live.get(task));) {
       if (previous.running) void previous.running.stop().catch(() => {});
       await previous.closed;
     }
-    // One whose home could not be saved is newer than the saved home: try again, or do not start.
-    // When it cannot be removed either, it stays the latest until the new sandbox takes over below.
-    for (const [id, trace] of Object.entries(this.records())) {
-      if (trace.task !== task || !trace.unsaved) continue;
-      await this.finalSave(task, { id, backend: this.backends[trace.backend] });
-      await this.retire(id, { ...trace, unsaved: false }).catch((err: Error) =>
-        this.log(`sandbox ${id} not removed: ${err.message}`),
-      );
-    }
     const name = this.backendOf(agent);
     const backend = this.backends[name];
-    const tools = sandboxTools(cell.runtime, backend.arch);
-    if (backend.localTools) await this.cache.ensure(tools);
-    if (child.cancelled) throw new GuestError('SANDBOX_CANCELLED');
     const id = `${task.slice(0, 31).replace(/-+$/, '')}-${randomBytes(4).toString('hex')}`;
     let gone!: () => void;
     const live: Live = {
@@ -258,10 +245,24 @@ export class SandboxCells {
       backend,
       closed: new Promise((resolve) => (gone = resolve)),
     };
+    // From here on the task's sandboxes, older ones too, are this call's: `sweep` and a second
+    // start keep away until it ends.
     this.live.set(task, live);
     let removed = true;
     let begun = false;
     try {
+      // One whose home could not be saved is newer than the saved home: try again, or do not start.
+      // When it cannot be removed either, it stays the latest until the new sandbox takes over below.
+      for (const [old, trace] of Object.entries(this.records())) {
+        if (trace.task !== task || !trace.unsaved) continue;
+        await this.finalSave(task, { id: old, backend: this.backends[trace.backend] });
+        await this.retire(old, { ...trace, unsaved: false }).catch((err: Error) =>
+          this.log(`sandbox ${old} not removed: ${err.message}`),
+        );
+      }
+      const tools = sandboxTools(cell.runtime, backend.arch);
+      if (backend.localTools) await this.cache.ensure(tools);
+      if (child.cancelled) throw new GuestError('SANDBOX_CANCELLED');
       // Before the sandbox exists, so a crash at any point still finds it.
       this.remember(id, { task, backend: name, unsaved: false });
       const running = await startSandbox(
@@ -362,9 +363,10 @@ export class SandboxCells {
       };
       live.closed = Promise.all(
         traces.map(([id, trace]) =>
-          this.retire(id, trace).catch((err: Error) =>
-            this.log(`sandbox ${id} not removed: ${err.message}`),
-          ),
+          this.retire(id, trace).catch((err: Error) => {
+            this.log(`sandbox ${id} not removed: ${err.message}`);
+            this.tellKept(task, id, trace.backend);
+          }),
         ),
       ).then(() => {
         if (this.live.get(task) === live) this.live.delete(task);
