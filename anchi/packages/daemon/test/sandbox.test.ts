@@ -249,6 +249,41 @@ describe('cells in sandboxes', () => {
     expect(calls).toEqual(['destroy']);
   });
 
+  it('saves again after a crash between the last save and the removal', async () => {
+    const session = new CellSession('dev', start());
+    await session.ready;
+    backend.destroy = () => new Promise(() => {});
+    session.close();
+    await expect.poll(() => existsSync(join(dir, 'host/homes/dev.tgz'))).toBe(true);
+    writeFileSync(join(backend.home(boxes()[0]!), 'work/late'), 'x');
+    backend = new LocalBackend(join(dir, 'boxes'), calls);
+    cells = make();
+    await guest.reap();
+    const again = new CellSession('dev', start());
+    await again.ready;
+    expect(boxes().filter((b) => existsSync(join(backend.home(b), 'work/late')))).toHaveLength(2);
+    again.close();
+    await again.exited();
+  });
+
+  it('stops setting up a sandbox when the task is cancelled', async () => {
+    let created!: () => void;
+    const creating = new Promise<void>((resolve) => (created = resolve));
+    const create = backend.create.bind(backend);
+    backend.create = async (id) => {
+      await creating;
+      await create(id);
+    };
+    const session = new CellSession('dev', start());
+    session.ready.catch(() => {});
+    await expect.poll(() => calls).toContain('register');
+    session.close();
+    created();
+    await expect.poll(() => calls.at(-1)).toBe('destroy');
+    expect(calls).toEqual(['register', 'create', 'unregister', 'destroy']);
+    await expect.poll(() => readFileSync(join(dir, 'host/sandboxes.json'), 'utf8')).toBe('{}');
+  });
+
   it('goes on without a sandbox that is gone', async () => {
     const session = new CellSession('dev', start());
     await session.ready;
@@ -303,9 +338,12 @@ describe('cells in sandboxes', () => {
     backend.failDestroy = true;
     session.close();
     await session.exited();
-    // Continuing the task meanwhile does not hide the old sandbox.
+    // It is still running, and a process in it still writes; the follow-up has that too.
+    writeFileSync(join(backend.home(boxes()[0]!), 'work/late'), 'x');
     const again = new CellSession('dev', start());
     await again.ready;
+    expect(boxes().filter((b) => existsSync(join(backend.home(b), 'work/late')))).toHaveLength(2);
+    // Continuing the task does not hide the old sandbox.
     const records = () =>
       Object.values(JSON.parse(readFileSync(join(dir, 'host/sandboxes.json'), 'utf8')) as object);
     expect(records()).toEqual([
@@ -318,7 +356,7 @@ describe('cells in sandboxes', () => {
     calls.length = 0;
     await guest.reap();
     await expect.poll(records).toEqual([]);
-    // Its home was saved when it ended; saving it now would undo the later turn.
+    // The follow-up took over; saving the old one now would undo the later turn.
     expect(calls).toEqual(['destroy']);
   });
 

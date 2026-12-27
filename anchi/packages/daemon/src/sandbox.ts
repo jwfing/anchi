@@ -206,7 +206,12 @@ export async function startSandbox(
   registrar: SandboxRegistrar,
   files: SandboxFiles,
   log: (line: string) => void = () => {},
+  cancelled: () => boolean = () => false,
 ): Promise<RunningSandbox> {
+  /** Between two steps: one under way is let finish, so that what it made can be removed. */
+  const goOn = () => {
+    if (cancelled()) throw new GuestError('SANDBOX_CANCELLED');
+  };
   const { task } = cell;
   if (!NAME.test(id) || !NAME.test(task) || !NAME.test(cell.agent))
     throw new GuestError('BAD_TASK');
@@ -228,10 +233,15 @@ export async function startSandbox(
       if (failed) throw failed;
     })());
   try {
+    goOn();
     await backend.create(id, files.tools);
+    goOn();
     await install(id, backend, files);
+    goOn();
     await backend.installed?.(id);
+    goOn();
     await files.restore(id);
+    goOn();
     await run(backend, id, 'mkdir -p ~/work ~/.codex ~/.claude && chmod 0700 ~/.codex ~/.claude');
     if (cell.runtime === 'codex') {
       await write(backend, id, '.codex/auth.json', codexPlaceholder(identifiers.codex_account_id!));

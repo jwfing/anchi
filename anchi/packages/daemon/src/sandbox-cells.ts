@@ -104,6 +104,11 @@ class CellChild extends EventEmitter {
     return this.killed_;
   }
 
+  /** Nobody waits for this cell any more: it was killed, or its input was closed. */
+  get cancelled(): boolean {
+    return this.killed_ || this.stdin.writableEnded;
+  }
+
   /** Emitted once its output was read, as `close` is for a process. */
   finish(code: number): void {
     this.exitCode = code;
@@ -132,8 +137,10 @@ interface Trace {
   task: string;
   backend: BackendName;
   /**
-   * Its home holds work not saved yet. Not before the runner started: until then the home may
-   * not have been put back, and saving it would replace the task's work with nothing.
+   * Its home is the task's latest work, to be saved before it is removed, even if it was saved
+   * already: processes in it may have written since. Not before the runner started: until then
+   * the home may not have been put back, and saving it would replace the task's work with
+   * nothing. Not once a later sandbox of the task has taken over.
    */
   unsaved: boolean;
 }
@@ -226,12 +233,22 @@ export class SandboxCells {
       await previous.closed;
     }
     // One whose home could not be saved is newer than the saved home: try again, or do not start.
-    for (const [id, trace] of Object.entries(this.records()))
-      if (trace.task === task && trace.unsaved) await this.retire(id, trace);
+    for (const [id, trace] of Object.entries(this.records())) {
+      if (trace.task !== task || !trace.unsaved) continue;
+      const old = { id, backend: this.backends[trace.backend] };
+      await this.finalSave(task, old);
+      // From here on the new sandbox has the task's work; what the old one still writes does not count.
+      const superseded = { ...trace, unsaved: false };
+      this.remember(id, superseded);
+      await this.retire(id, superseded).catch((err: Error) =>
+        this.log(`sandbox ${id} not removed: ${err.message}`),
+      );
+    }
     const name = this.backendOf(agent);
     const backend = this.backends[name];
     const tools = sandboxTools(cell.runtime, backend.arch);
     if (backend.localTools) await this.cache.ensure(tools);
+    if (child.cancelled) throw new GuestError('SANDBOX_CANCELLED');
     const id = `${task.slice(0, 31).replace(/-+$/, '')}-${randomBytes(4).toString('hex')}`;
     let gone!: () => void;
     const live: Live = {
@@ -260,6 +277,7 @@ export class SandboxCells {
           if (line.startsWith('sandbox ')) removed = false;
           this.log(line);
         },
+        () => child.cancelled,
       );
       live.running = running;
       this.remember(id, { task, backend: name, unsaved: true });
@@ -403,8 +421,6 @@ export class SandboxCells {
       }
       this.log(`the home of ${task} is lost, its sandbox ${box.id} is gone: ${reason}`);
     }
-    const trace = this.records()[box.id];
-    if (trace) this.remember(box.id, { ...trace, unsaved: false });
   }
 
   private async saveHome(task: string, live: Box): Promise<void> {
