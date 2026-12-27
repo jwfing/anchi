@@ -266,6 +266,28 @@ describe('cells in sandboxes', () => {
     await again.exited();
   });
 
+  it('leaves no sandbox running, and no task stuck, when its record cannot be written', async () => {
+    const blocked = join(dir, 'host/sandboxes.json.new');
+    mkdirSync(blocked);
+    await expect(new CellSession('dev', start()).ready).rejects.toThrow('SANDBOX_START_FAILED');
+    expect(calls).toEqual([]);
+    rmSync(blocked, { recursive: true });
+    // Now only the write that hands the task over fails.
+    const spawnIn = backend.spawn.bind(backend);
+    backend.spawn = (id, args) => {
+      if (args.join(' ').includes('runner.mjs')) mkdirSync(blocked);
+      return spawnIn(id, args);
+    };
+    await expect(new CellSession('dev', start()).ready).rejects.toThrow('SANDBOX_START_FAILED');
+    expect(calls).toEqual(['register', 'create', 'runner', 'unregister', 'destroy']);
+    rmSync(blocked, { recursive: true });
+    backend.spawn = spawnIn;
+    const again = new CellSession('dev', start());
+    await again.ready;
+    again.close();
+    await again.exited();
+  });
+
   it('saves again after a crash between the last save and the removal', async () => {
     const session = new CellSession('dev', start());
     await session.ready;

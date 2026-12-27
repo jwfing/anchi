@@ -255,10 +255,11 @@ export class SandboxCells {
       closed: new Promise((resolve) => (gone = resolve)),
     };
     this.live.set(task, live);
-    // Before the sandbox exists, so a crash at any point still finds it.
-    this.remember(id, { task, backend: name, unsaved: false });
     let removed = true;
+    let begun = false;
     try {
+      // Before the sandbox exists, so a crash at any point still finds it.
+      this.remember(id, { task, backend: name, unsaved: false });
       const running = await startSandbox(
         id,
         cell,
@@ -268,7 +269,8 @@ export class SandboxCells {
           tools,
           pack: () => this.pack(agent),
           restore: () => this.restore(task, live),
-          save: () => this.finalSave(task, live),
+          // Until the runner was given work, the home is the saved one, or empty.
+          save: () => (begun ? this.finalSave(task, live) : Promise.resolve()),
         },
         (line) => {
           if (line.startsWith('sandbox ')) removed = false;
@@ -282,7 +284,16 @@ export class SandboxCells {
         other,
         trace.task === task ? { ...trace, unsaved: other === id } : trace,
       ]);
-      this.writeRecords(Object.fromEntries(records));
+      try {
+        this.writeRecords(Object.fromEntries(records));
+      } catch (err) {
+        await running.stop().catch((e: Error) => {
+          removed = false;
+          this.log(`sandbox ${id} not removed: ${e.message}`);
+        });
+        throw err;
+      }
+      begun = true;
       child.stdin.pipe(running.child.stdin);
       running.child.stdin.on('error', () => {});
       running.child.stdout.pipe(child.stdout, { end: false });
@@ -297,7 +308,12 @@ export class SandboxCells {
       child.finish(running.child.exitCode ?? 0);
     } finally {
       // A sandbox that could not be removed stays on record for the next start of the daemon.
-      if (removed) this.forget(id);
+      try {
+        if (removed) this.forget(id);
+      } catch (err) {
+        // Removing it again at the next start does no harm.
+        this.log(`the record of sandbox ${id} was not removed: ${(err as Error).message}`);
+      }
       if (this.live.get(task) === live) this.live.delete(task);
       gone();
     }
