@@ -165,16 +165,33 @@ export const evaluateExpr = (source: string, scope: Scope): unknown =>
   evaluate(parseExpr(source), scope);
 export const holds = (source: string, scope: Scope): boolean => truthy(evaluateExpr(source, scope));
 
-const HOLE = /\{\{([\s\S]+?)\}\}/g;
+/** A template as its text and `{{ … }}` expressions, in order; an unclosed `{{` is text. */
+function pieces(template: string): { text: string; expr?: string }[] {
+  const out: { text: string; expr?: string }[] = [];
+  let at = 0;
+  for (;;) {
+    const open = template.indexOf('{{', at);
+    const close = open < 0 ? -1 : template.indexOf('}}', open + 2);
+    if (close < 0) break;
+    if (open > at) out.push({ text: template.slice(at, open) });
+    out.push({ text: '', expr: template.slice(open + 2, close) });
+    at = close + 2;
+  }
+  if (at < template.length) out.push({ text: template.slice(at) });
+  return out;
+}
 
 /** The expressions in a template. */
 export const templateExprs = (template: string): string[] =>
-  [...template.matchAll(HOLE)].map((m) => m[1]!);
+  pieces(template).flatMap((p) => (p.expr === undefined ? [] : [p.expr]));
 
 /** `{{ … }}` alone gives the value itself; inside other text, its text (lists as JSON). */
 export function fill(template: unknown, scope: Scope): unknown {
   if (typeof template !== 'string') return template;
-  const alone = /^\s*\{\{((?:(?!\}\})[\s\S])+)\}\}\s*$/.exec(template);
-  if (alone) return evaluateExpr(alone[1]!, scope);
-  return template.replace(HOLE, (_m, source: string) => text(evaluateExpr(source, scope)));
+  const alone = pieces(template.trim());
+  if (alone.length === 1 && alone[0]!.expr !== undefined)
+    return evaluateExpr(alone[0]!.expr, scope);
+  return pieces(template)
+    .map((p) => (p.expr === undefined ? p.text : text(evaluateExpr(p.expr, scope))))
+    .join('');
 }

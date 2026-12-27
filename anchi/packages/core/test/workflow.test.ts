@@ -111,6 +111,11 @@ describe('expressions', () => {
     const scope = { result: { t: '{{vars.secret}}' }, vars: { secret: 's' } };
     expect(fill('{{result.t}}', scope)).toBe('{{vars.secret}}');
     expect(fill('x {{result.t}}', scope)).toBe('x {{vars.secret}}');
+    expect(fill(' {{1 + 1}} ', scope)).toBe(2);
+    expect(fill('{{1}}{{2}} {{ open', scope)).toBe('12 {{ open');
+    const start = performance.now();
+    fill('{{'.repeat(200_000), scope);
+    expect(performance.now() - start).toBeLessThan(1000);
   });
 });
 
