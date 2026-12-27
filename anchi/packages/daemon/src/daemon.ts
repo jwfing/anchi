@@ -648,6 +648,10 @@ export class Daemon {
       if ((await this.guest.vaultStatus()).unlocked) return;
       await this.setup.run('vault-unlock', () => {});
       this.log('unlocked the vault with the vault key on this server');
+      // The import at start found the vault locked; without this it waits for the timer.
+      if (this.opts.hostLoginSync === false) return;
+      await this.hostLoginSync;
+      await this.syncHostLogins();
     } catch (err) {
       this.log(`the vault stays locked: ${(err as Error).message}`);
     }
