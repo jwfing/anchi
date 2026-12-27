@@ -1015,6 +1015,84 @@
   },
   {
    "action": "inject",
+   "body": "eyJxdWVyeSI6Im11dGF0aW9uIHsgZW5xdWV1ZVB1bGxSZXF1ZXN0KGlucHV0OiB7fSkgeyB4IH0gfSJ9",
+   "grants": [
+    "aws",
+    "claude",
+    "codex",
+    "discord",
+    "figma",
+    "firecrawl",
+    "github",
+    "linear",
+    "posthog",
+    "sentry"
+   ],
+   "headers": {},
+   "host": "api.github.com",
+   "method": "POST",
+   "op": "POST /graphql",
+   "path": "/graphql",
+   "reason": null,
+   "risk": "github-graphql",
+   "rule": "github-api",
+   "write": true
+  },
+  {
+   "action": "pass",
+   "body": "eyJxdWVyeSI6Im11dGF0aW9uIHsgZW5xdWV1ZVB1bGxSZXF1ZXN0KGlucHV0OiB7fSkgeyB4IH0gfSJ9",
+   "grants": [
+    "codex"
+   ],
+   "headers": {},
+   "host": "api.github.com",
+   "method": "POST",
+   "op": null,
+   "path": "/graphql",
+   "reason": "not-granted",
+   "rule": "github-api"
+  },
+  {
+   "action": "inject",
+   "body": "eyJxdWVyeSI6Im11dGF0aW9uIHsgZW5hYmxlUHVsbFJlcXVlc3RBdXRvTWVyZ2UoaW5wdXQ6IHt9KSB7IHggfSB9In0=",
+   "grants": [
+    "aws",
+    "claude",
+    "codex",
+    "discord",
+    "figma",
+    "firecrawl",
+    "github",
+    "linear",
+    "posthog",
+    "sentry"
+   ],
+   "headers": {},
+   "host": "api.github.com",
+   "method": "POST",
+   "op": "POST /graphql",
+   "path": "/graphql",
+   "reason": null,
+   "risk": "github-graphql",
+   "rule": "github-api",
+   "write": true
+  },
+  {
+   "action": "pass",
+   "body": "eyJxdWVyeSI6Im11dGF0aW9uIHsgZW5hYmxlUHVsbFJlcXVlc3RBdXRvTWVyZ2UoaW5wdXQ6IHt9KSB7IHggfSB9In0=",
+   "grants": [
+    "codex"
+   ],
+   "headers": {},
+   "host": "api.github.com",
+   "method": "POST",
+   "op": null,
+   "path": "/graphql",
+   "reason": "not-granted",
+   "rule": "github-api"
+  },
+  {
+   "action": "inject",
    "body": "eyJxdWVyeSI6IiMgY1xucXVlcnkgUSB7IHYgfSBtdXRhdGlvbiBNIHsgZGVsZXRlUmVmKGlucHV0OiB7fSkgeyB4IH0gfSJ9",
    "grants": [
     "aws",

@@ -89,6 +89,8 @@ def decision_cases():
         ('POST', 'api.github.com', '/repos/o/r/hooks', {}, b''),
         ('POST', 'api.github.com', '/graphql', {}, b'{"query":"query { viewer { login } }"}'),
         ('POST', 'api.github.com', '/graphql', {}, b'{"query":"mutation { mergePullRequest(input: {}) { x } }"}'),
+        ('POST', 'api.github.com', '/graphql', {}, b'{"query":"mutation { enqueuePullRequest(input: {}) { x } }"}'),
+        ('POST', 'api.github.com', '/graphql', {}, b'{"query":"mutation { enablePullRequestAutoMerge(input: {}) { x } }"}'),
         (
             'POST',
             'api.github.com',

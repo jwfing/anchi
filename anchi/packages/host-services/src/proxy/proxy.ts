@@ -37,6 +37,7 @@ import {
   writeSummary,
 } from '../rules/high-risk.ts';
 import { verifyAccount, VerifyError, verifyRequests } from '../rules/verify.ts';
+import { type Access, accessRefusal } from '../rules/access.ts';
 import { isWrite } from '../rules/writes.ts';
 import { VaultError } from '../vault/envelope.ts';
 import type { Approvals } from './approvals.ts';
@@ -66,6 +67,7 @@ export interface Principal {
   grants: ReadonlySet<string>;
   ask: ReadonlySet<string>;
   highRiskDisabled: ReadonlySet<string>;
+  access: Access;
   egress: ReadonlySet<string> | null;
   /** The user's own runtime logins are expected: a credential that is not a placeholder is not an alert. */
   ownCredentials: boolean;
@@ -89,6 +91,8 @@ export interface SandboxRegistration {
   ask: string[];
   high_risk_disabled: string[];
   egress: string[] | null;
+  access?: Partial<Record<ProxyConnector, 'read' | 'comment'>>;
+  comment_on?: string | null;
 }
 
 /** What a listener's connections act as; the listener decides it, never the client. */
@@ -187,6 +191,7 @@ export class HostProxy {
       removed: false,
       grants,
       ask: new Set(spec.ask.filter((c) => grants.has(c))),
+      access: { levels: {}, commentOn: null },
       highRiskDisabled: new Set(spec.high_risk_disabled),
       egress: egressAllowlist(spec.egress, grants),
       ownCredentials: true,
@@ -233,6 +238,16 @@ export class HostProxy {
     if (this.sandboxes.size >= SANDBOXES_MAX) throw new ControlError('TOO_MANY_SANDBOXES');
     if (!spec.ask.every((c) => (spec.connectors as string[]).includes(c)))
       throw new ControlError('BAD_APPROVALS');
+    const levels = Object.entries(spec.access ?? {}) as [string, 'read' | 'comment'][];
+    const commentOn = spec.comment_on ?? null;
+    if (
+      !levels.every(
+        ([c, level]) =>
+          (spec.connectors as string[]).includes(c) &&
+          (level !== 'comment' || (c === 'github' && commentOn)),
+      )
+    )
+      throw new ControlError('BAD_ACCESS');
     // Its own runtime's credential only, and only while there is one.
     const identifiers = this.deps.credentials.runtimeIdentifiers(spec.runtime);
     if ((spec.connectors as string[]).includes('aws')) {
@@ -248,6 +263,7 @@ export class HostProxy {
       removed: false,
       grants,
       ask: new Set(spec.ask),
+      access: { levels: Object.fromEntries(levels), commentOn },
       highRiskDisabled: new Set(spec.high_risk_disabled),
       egress: egressAllowlist(spec.egress, grants),
       ownCredentials: false,
@@ -283,6 +299,7 @@ export class HostProxy {
       ask: [...principal.ask].sort(),
       high_risk_disabled: [...principal.highRiskDisabled].sort(),
       egress: principal.egress ? [...principal.egress].sort() : null,
+      ...(levels.length ? { access: principal.access.levels, comment_on: commentOn } : {}),
     });
     return { socket: path, identifiers };
   }
@@ -646,6 +663,12 @@ export class HostProxy {
       return { refusal: plain(403, `credentials for ${r.host} are sent over HTTPS only`) };
     }
     const rule = d.rule!;
+    const refused = accessRefusal(principal.access, d, { ...r, unread: r.streamed });
+    if (refused) {
+      entry.decision = 'deny:access';
+      audit.row(entry);
+      return { refusal: plain(403, refused) };
+    }
     if (r.streamed && !r.push && !(rule.kind === 'aws_sigv4' && (d.op ?? '').startsWith('s3:'))) {
       entry.decision = 'pass:streamed';
       audit.row(entry);

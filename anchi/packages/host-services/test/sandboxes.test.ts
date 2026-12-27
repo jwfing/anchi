@@ -166,6 +166,35 @@ beforeEach(() => {
 afterEach(() => proxy.stop());
 
 describe('sandbox registrations', () => {
+  it('holds a sandbox to its access level, and refuses one it cannot enforce', async () => {
+    const { socket } = await proxy.registerSandbox(
+      spec('rev', {
+        connectors: ['github'],
+        access: { github: 'comment' },
+        comment_on: 'acme/app#12',
+      }),
+    );
+    const post = (path: string, body: string) =>
+      via(socket, 'api.github.com', path, { method: 'POST', headers: placeholder, body });
+    expect((await via(socket, 'api.github.com', '/user', { headers: placeholder })).status).toBe(
+      200,
+    );
+    expect((await post('/repos/acme/app/issues/12/comments', '{"body":"x"}')).status).toBe(200);
+    seen = [];
+    expect((await post('/repos/acme/app/issues/13/comments', '{"body":"x"}')).status).toBe(403);
+    expect((await post('/repos/acme/app/pulls/12/reviews', '{"event":"APPROVE"}')).status).toBe(
+      403,
+    );
+    expect(seen).toEqual([]);
+    expect(rows().at(-1)).toMatchObject({ decision: 'deny:access', task: 'rev' });
+    for (const bad of [
+      { connectors: [], access: { github: 'read' } },
+      { connectors: ['github'], access: { github: 'comment' } },
+      { connectors: ['linear'], access: { linear: 'comment' }, comment_on: 'acme/app#12' },
+    ] as Partial<SandboxRegistration>[])
+      await expect(proxy.registerSandbox(spec('bad', bad))).rejects.toThrow('BAD_ACCESS');
+  });
+
   it('gives each sandbox its own grants, whatever it says about itself', async () => {
     const dev = await proxy.registerSandbox(spec('dev', { connectors: ['github'] }));
     const review = await proxy.registerSandbox(spec('review'));
