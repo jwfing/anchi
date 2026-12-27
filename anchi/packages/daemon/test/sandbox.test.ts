@@ -18,7 +18,7 @@ import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CellSession } from '../src/cell.ts';
 import { collect, feed, Guest, type GuestTransport } from '../src/guest.ts';
 import { Readable } from 'node:stream';
@@ -111,6 +111,7 @@ describe('cells in sandboxes', () => {
   let cells: SandboxCells;
   let notices: string[];
   let deleted: Set<string>;
+  let registered: SandboxCell[];
   const paths = () => hostPaths({ root: dir } as Parameters<typeof hostPaths>[0]);
 
   const make = () =>
@@ -123,8 +124,9 @@ describe('cells in sandboxes', () => {
       exists: (task) => !deleted.has(task),
       notice: (task, text) => void notices.push(`${task}: ${text}`),
       registrar: {
-        register: async () => {
+        register: async (c) => {
           calls.push('register');
+          registered.push(c);
           return { socket: join(dir, 'host.sock'), identifiers: { claude_kind: 'oauth' } };
         },
         unregister: async () => void calls.push('unregister'),
@@ -153,6 +155,7 @@ describe('cells in sandboxes', () => {
     calls = [];
     notices = [];
     deleted = new Set();
+    registered = [];
     backend = new LocalBackend(join(dir, 'boxes'), calls);
     cells = make();
     guest = new Guest({
@@ -184,7 +187,8 @@ describe('cells in sandboxes', () => {
     session.close();
     await session.exited();
     expect(calls.slice(3)).toEqual(['unregister', 'save', 'destroy']);
-    expect(existsSync(socket)).toBe(false);
+    // The relay in the sandbox, a process of its own, removes its dead socket when its channel ends.
+    await vi.waitFor(() => expect(existsSync(socket)).toBe(false), 5000);
     expect(await guest.listCells()).toEqual([]);
     expect(statSync(join(dir, 'host/homes/dev.tgz')).mode & 0o777).toBe(0o600);
   });
@@ -418,6 +422,37 @@ describe('cells in sandboxes', () => {
     expect(calls.slice(3)).toEqual(['unregister', 'save', 'destroy']);
     expect(cells.left()).toEqual([]);
     expect(readdirSync(join(dir, 'host/homes'))).toEqual([]);
+  });
+
+  it('deletes the older home of a task deleted while its last save failed', async () => {
+    const first = new CellSession('dev', start());
+    await first.ready;
+    first.close();
+    await first.exited();
+    expect(readdirSync(join(dir, 'host/homes'))).toEqual(['dev.tgz']);
+    const second = new CellSession('dev', start());
+    await second.ready;
+    calls.length = 0;
+    backend.slowSave = 'sleep 0.3; exit 1';
+    second.close();
+    await expect.poll(() => calls).toContain('save');
+    deleted.add('dev');
+    await second.exited();
+    expect(readdirSync(join(dir, 'host/homes'))).toEqual([]);
+  });
+
+  it("registers a sandbox with its step's access", async () => {
+    const access = { levels: { github: 'comment' as const }, commentOn: 'acme/app#12' };
+    const session = new CellSession('dev', start({ connectors: ['github'], access }));
+    await session.ready;
+    expect(registered[0]).toMatchObject({ connectors: ['github'], access });
+    const sent: unknown[] = [];
+    await hostRegistrar({ call: async (r) => void sent.push(r) }).register(registered[0]!);
+    expect(sent).toEqual([
+      expect.objectContaining({ access: { github: 'comment' }, comment_on: 'acme/app#12' }),
+    ]);
+    session.close();
+    await session.exited();
   });
 
   it('deletes the home a scan was saving when its task was deleted', async () => {

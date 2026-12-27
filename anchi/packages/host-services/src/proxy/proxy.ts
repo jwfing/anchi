@@ -37,7 +37,10 @@ import {
   writeSummary,
 } from '../rules/high-risk.ts';
 import { verifyAccount, VerifyError, verifyRequests } from '../rules/verify.ts';
+import { type Access, accessRefusal } from '../rules/access.ts';
 import { isWrite } from '../rules/writes.ts';
+import { RULES } from '../rules/table.ts';
+import { type PullRequestFacts, pullRequestFacts } from './pull-request.ts';
 import { VaultError } from '../vault/envelope.ts';
 import type { Approvals } from './approvals.ts';
 import type { Audit } from './audit.ts';
@@ -66,6 +69,7 @@ export interface Principal {
   grants: ReadonlySet<string>;
   ask: ReadonlySet<string>;
   highRiskDisabled: ReadonlySet<string>;
+  access: Access;
   egress: ReadonlySet<string> | null;
   /** The user's own runtime logins are expected: a credential that is not a placeholder is not an alert. */
   ownCredentials: boolean;
@@ -89,6 +93,8 @@ export interface SandboxRegistration {
   ask: string[];
   high_risk_disabled: string[];
   egress: string[] | null;
+  access?: Partial<Record<ProxyConnector, 'read' | 'comment'>>;
+  comment_on?: string | null;
 }
 
 /** What a listener's connections act as; the listener decides it, never the client. */
@@ -187,6 +193,7 @@ export class HostProxy {
       removed: false,
       grants,
       ask: new Set(spec.ask.filter((c) => grants.has(c))),
+      access: { levels: {}, commentOn: null },
       highRiskDisabled: new Set(spec.high_risk_disabled),
       egress: egressAllowlist(spec.egress, grants),
       ownCredentials: true,
@@ -233,6 +240,16 @@ export class HostProxy {
     if (this.sandboxes.size >= SANDBOXES_MAX) throw new ControlError('TOO_MANY_SANDBOXES');
     if (!spec.ask.every((c) => (spec.connectors as string[]).includes(c)))
       throw new ControlError('BAD_APPROVALS');
+    const levels = Object.entries(spec.access ?? {}) as [string, 'read' | 'comment'][];
+    const commentOn = spec.comment_on ?? null;
+    if (
+      !levels.every(
+        ([c, level]) =>
+          (spec.connectors as string[]).includes(c) &&
+          (level !== 'comment' || (c === 'github' && commentOn)),
+      )
+    )
+      throw new ControlError('BAD_ACCESS');
     // Its own runtime's credential only, and only while there is one.
     const identifiers = this.deps.credentials.runtimeIdentifiers(spec.runtime);
     if ((spec.connectors as string[]).includes('aws')) {
@@ -248,6 +265,7 @@ export class HostProxy {
       removed: false,
       grants,
       ask: new Set(spec.ask),
+      access: { levels: Object.fromEntries(levels), commentOn },
       highRiskDisabled: new Set(spec.high_risk_disabled),
       egress: egressAllowlist(spec.egress, grants),
       ownCredentials: false,
@@ -283,6 +301,7 @@ export class HostProxy {
       ask: [...principal.ask].sort(),
       high_risk_disabled: [...principal.highRiskDisabled].sort(),
       egress: principal.egress ? [...principal.egress].sort() : null,
+      ...(levels.length ? { access: principal.access.levels, comment_on: commentOn } : {}),
     });
     return { socket: path, identifiers };
   }
@@ -646,6 +665,12 @@ export class HostProxy {
       return { refusal: plain(403, `credentials for ${r.host} are sent over HTTPS only`) };
     }
     const rule = d.rule!;
+    const refused = accessRefusal(principal.access, d, { ...r, unread: r.streamed });
+    if (refused) {
+      entry.decision = 'deny:access';
+      audit.row(entry);
+      return { refusal: plain(403, refused) };
+    }
     if (r.streamed && !r.push && !(rule.kind === 'aws_sigv4' && (d.op ?? '').startsWith('s3:'))) {
       entry.decision = 'pass:streamed';
       audit.row(entry);
@@ -1039,6 +1064,52 @@ export class HostProxy {
       throw new ControlError(
         err instanceof VerifyError ? err.message : 'VERIFY_UNEXPECTED_RESPONSE',
       );
+    }
+  }
+
+  /** What GitHub says about a pull request, for a workflow's check: fixed GETs, nothing else. */
+  async pullRequest(ref: string, protectedPaths: string[]): Promise<PullRequestFacts> {
+    const host = 'api.github.com';
+    let credential: Credential;
+    try {
+      credential = this.credential('github');
+    } catch (err) {
+      throw new ControlError(`NO_CREDENTIAL:${(err as Error).message}`);
+    }
+    const rule = RULES.find((r) => r.name === 'github-api')!;
+    try {
+      return await pullRequestFacts(ref, protectedPaths, async (path, max) => {
+        const { address } = await this.resolve(host);
+        if (!address) throw new Error('GITHUB_UNREACHABLE');
+        const headers = apply(
+          { action: 'inject', rule, op: null, reason: null },
+          'GET',
+          `https://${host}${path}`,
+          { 'user-agent': 'anchi-egress-verify', accept: 'application/vnd.github+json' },
+          Buffer.alloc(0),
+          credential,
+        );
+        const response = await upstreamRequest({
+          address,
+          host,
+          port: this.port(host, 443),
+          ca: this.deps.network?.ca,
+          tls: true,
+          method: 'GET',
+          path,
+          headers: { ...headers, host },
+          body: null,
+          timeoutMs: 15_000,
+        }).catch(() => {
+          throw new Error('GITHUB_UNREACHABLE');
+        });
+        const body = await readBody(response.body, max);
+        this.deps.audit.row({ event: 'github.pull', path, status: response.status });
+        return { status: response.status, data: JSON.parse(body.toString('utf8')) as unknown };
+      });
+    } catch (err) {
+      const { message } = err as Error;
+      throw new ControlError(/^[A-Z_]{3,40}$/.test(message) ? message : 'GITHUB_UNEXPECTED');
     }
   }
 

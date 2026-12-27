@@ -4,10 +4,12 @@ import { basename, dirname, extname, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import { type HomeLayout, homeLayout, resolvePath } from '../paths.ts';
+import { type WorkflowDefinition, workflowSchema } from '../workflow/schema.ts';
 import {
   type AgentLayer,
   agentLayerSchema,
   BASE_IMAGE,
+  idSchema,
   RUNTIME_IMAGE_PREFIX,
   type ImageRecipe,
   imageRecipeSchema,
@@ -56,6 +58,16 @@ function listIds(dir: string): string[] {
 
 export function listAgentIds(layout: HomeLayout = homeLayout()): string[] {
   return listIds(layout.agentsDir);
+}
+
+export function listWorkflowIds(layout: HomeLayout = homeLayout()): string[] {
+  return listIds(layout.workflowsDir);
+}
+
+export function loadWorkflow(id: string, layout: HomeLayout = homeLayout()): WorkflowDefinition {
+  const file = idSchema.safeParse(id).success ? findYaml(layout.workflowsDir, id) : undefined;
+  if (!file) throw new ConfigError(`workflow "${id}" not found in ${layout.workflowsDir}`);
+  return readYaml(file, workflowSchema);
 }
 
 export function listImageIds(layout: HomeLayout = homeLayout()): string[] {

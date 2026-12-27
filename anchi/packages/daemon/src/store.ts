@@ -95,6 +95,18 @@ CREATE TABLE IF NOT EXISTS audit_rows (
   PRIMARY KEY (task_id, row)
 );
 CREATE INDEX IF NOT EXISTS audit_rows_ts ON audit_rows(ts);
+CREATE TABLE IF NOT EXISTS workflow_runs (
+  id TEXT PRIMARY KEY,
+  status TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  value TEXT NOT NULL
+);
+-- What a workflow's step gave its task (its access replaces the agent's), and what came back.
+CREATE TABLE IF NOT EXISTS task_steps (
+  task_id TEXT PRIMARY KEY,
+  step TEXT NOT NULL,
+  result TEXT
+);
 `;
 
 /** Saved audit rows kept per task; the oldest go first. */
@@ -331,6 +343,54 @@ export class Store {
         t.parent ? t.parent.depth + 1 : 0,
       );
     return this.getTask(id)!;
+  }
+
+  // ── workflows ───────────────────────────────────────────
+
+  saveWorkflowRun(run: { id: string; status: string; createdAt: number }): void {
+    this.db
+      .prepare(
+        `INSERT INTO workflow_runs (id, status, created_at, value) VALUES (?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET status = excluded.status, value = excluded.value`,
+      )
+      .run(run.id, run.status, run.createdAt, JSON.stringify(run));
+  }
+
+  workflowRun<T>(id: string): T | undefined {
+    const r = this.db.prepare('SELECT value FROM workflow_runs WHERE id = ?').get(id);
+    return r ? (JSON.parse(String(r.value)) as T) : undefined;
+  }
+
+  workflowRuns<T>(limit: number, status?: string): T[] {
+    return this.db
+      .prepare(
+        'SELECT value FROM workflow_runs WHERE ? IS NULL OR status = ? ORDER BY created_at DESC LIMIT ?',
+      )
+      .all(status ?? null, status ?? null, limit)
+      .map((r) => JSON.parse(String(r.value)) as T);
+  }
+
+  /** The step a task now runs; a result handed in for an earlier one is gone. */
+  setTaskStep(taskId: string, step: unknown): void {
+    this.db
+      .prepare('INSERT OR REPLACE INTO task_steps (task_id, step, result) VALUES (?, ?, NULL)')
+      .run(taskId, JSON.stringify(step));
+  }
+
+  taskStep<T>(taskId: string): T | undefined {
+    const r = this.db.prepare('SELECT step FROM task_steps WHERE task_id = ?').get(taskId);
+    return r ? (JSON.parse(String(r.step)) as T) : undefined;
+  }
+
+  setTaskResult(taskId: string, result: Record<string, unknown>): void {
+    this.db
+      .prepare('UPDATE task_steps SET result = ? WHERE task_id = ?')
+      .run(JSON.stringify(result), taskId);
+  }
+
+  taskResult(taskId: string): Record<string, unknown> | undefined {
+    const r = this.db.prepare('SELECT result FROM task_steps WHERE task_id = ?').get(taskId);
+    return r?.result ? (JSON.parse(String(r.result)) as Record<string, unknown>) : undefined;
   }
 
   // ── triggers ────────────────────────────────────────────
@@ -626,6 +686,7 @@ export class Store {
         )
         .run(id);
       this.db.prepare('DELETE FROM audit_rows WHERE task_id = ?').run(id);
+      this.db.prepare('DELETE FROM task_steps WHERE task_id = ?').run(id);
       this.db.prepare('DELETE FROM usage_snapshot WHERE task_id = ?').run(id);
       this.db.prepare('DELETE FROM events WHERE task_id = ?').run(id);
       n += Number(this.db.prepare('DELETE FROM tasks WHERE id = ?').run(id).changes);

@@ -1,4 +1,7 @@
 import type { ResolvedAgent } from '@anchi/core';
+import type { TaskStep } from './workflows.ts';
+
+type TaskAgent = ResolvedAgent & { step?: TaskStep };
 
 export const WORKDIR = '/home/agent/work';
 
@@ -33,7 +36,7 @@ const CONNECTOR_NOTES: Record<string, string> = {
 };
 
 /** Instructions Anchi adds to every agent: where it runs and what it can reach. */
-export function environmentNote(agent: ResolvedAgent): string {
+export function environmentNote(agent: TaskAgent): string {
   const lines = [
     '## Environment',
     `You are the Anchi agent "${agent.name}" (@${agent.id}), working in a disposable Linux cell.`,
@@ -47,6 +50,22 @@ export function environmentNote(agent: ResolvedAgent): string {
   } else {
     lines.push('No services are connected; authenticated APIs will reject your requests.');
   }
+  for (const [connector, level] of Object.entries(agent.step?.access ?? {})) {
+    if (level === 'read')
+      lines.push(
+        `This task may only read ${connector}: every write is refused, so do not try one.`,
+      );
+    if (level === 'comment')
+      lines.push(
+        `This task may read everything on GitHub, any repository and pull request, and may comment on ${agent.step!.commentOn} ` +
+          'only. Every other write is refused: commenting elsewhere, pushing, approving, merging, ' +
+          'editing. Comment over the REST API: ' +
+          '`gh api repos/OWNER/REPO/pulls/N/reviews -f event=COMMENT -f body=…`, or ' +
+          '`gh api repos/OWNER/REPO/issues/N/comments -f body=…` (`gh pr comment` and ' +
+          '`gh pr review` do not work). The comment appears under the name of the user who ' +
+          `connected GitHub, so begin it by saying it was written by the Anchi agent @${agent.id}.`,
+      );
+  }
   lines.push(
     'When you finish, reply with a short summary of what you did and include links to anything ' +
       'you created (pull requests, issues, comments).',
@@ -55,7 +74,7 @@ export function environmentNote(agent: ResolvedAgent): string {
 }
 
 /** Instructions for a turn: the agent's own prompt plus the environment note. */
-export function instructions(agent: ResolvedAgent): { text: string; mode: 'replace' | 'append' } {
+export function instructions(agent: TaskAgent): { text: string; mode: 'replace' | 'append' } {
   const own = agent.prompt.text.trim();
   const note = environmentNote(agent);
   return { text: own ? `${own}\n\n${note}` : note, mode: agent.prompt.mode };

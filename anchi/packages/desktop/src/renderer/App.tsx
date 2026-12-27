@@ -16,6 +16,7 @@ import type { ReleaseUpdate, ServerState } from '../shared.ts';
 import { allEvents, machineCall, type Call, message } from './api.ts';
 import {
   type Action,
+  agentActive,
   agentActivity,
   EMPTY_MODEL,
   type Model,
@@ -410,6 +411,7 @@ export function TeamList({
   view,
   onSelect,
   onBuilder,
+  showAll = false,
 }: {
   fleet: Fleet;
   connections: ServerState[];
@@ -417,6 +419,8 @@ export function TeamList({
   view: View;
   onSelect(server: string, agentId: string): void;
   onBuilder(server: string): void;
+  /** Starts with the agents at rest listed too. */
+  showAll?: boolean;
 }) {
   const groups: {
     server: ServerState;
@@ -459,13 +463,37 @@ export function TeamList({
       });
     }
   }
-  const total = groups.reduce((n, g) => n + g.agents.length, 0);
+  // Agents come and go with their tasks: those at rest are one click away, not in the way.
+  const [all, setAll] = useState(showAll);
+  const isOpen = (via: string, agent: AgentSummary) =>
+    selected === via && view.kind === 'agent' && view.agentId === agent.id;
+  const count = (list: typeof groups) => list.reduce((n, g) => n + g.agents.length, 0);
+  const known = count(groups);
+  const shown = groups
+    .map((g) => ({
+      ...g,
+      agents: g.agents.filter(
+        (a) =>
+          all || isOpen(g.via, a) || (g.server.status === 'connected' && agentActive(g.model, a)),
+      ),
+    }))
+    .filter((g) => all || !g.through || g.agents.length);
+  const total = count(shown);
   // With one machine and no discovered peers there is nothing to tell apart: no host heading.
-  const flat = groups.length === 1;
+  const flat = shown.length === 1;
   return (
     <>
-      <div className="section-label">AGENTS · {total}</div>
-      {groups.map(({ server, via, through, model, agents }) => {
+      <div className="section-label row gap-s">
+        <span className="grow">
+          {all ? 'ALL AGENTS' : 'ACTIVE AGENTS'} · {total}
+        </span>
+        {(all || known > total) && (
+          <button type="button" className="link small" onClick={() => setAll(!all)}>
+            {all ? 'Active only' : `Show all (${known})`}
+          </button>
+        )}
+      </div>
+      {shown.map(({ server, via, through, model, agents }) => {
         const proposals = server.name.startsWith('peer:') ? 0 : Object.keys(model.proposals).length;
         const rows = (
           <>
@@ -477,7 +505,7 @@ export function TeamList({
             {agents.map((agent) => {
               const activity = agentActivity(model, agent);
               const tone = server.status === 'connected' ? activity.tone : 'idle';
-              const active = selected === via && view.kind === 'agent' && view.agentId === agent.id;
+              const active = isOpen(via, agent);
               return (
                 <button
                   type="button"
@@ -514,7 +542,9 @@ export function TeamList({
             {!agents.length && (
               <p className="small muted pad">
                 {server.status === 'connected'
-                  ? 'No agents yet.'
+                  ? all || !known
+                    ? 'No agents yet.'
+                    : 'No agent is working.'
                   : 'Agents appear when this machine connects.'}
               </p>
             )}

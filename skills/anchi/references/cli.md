@@ -43,6 +43,8 @@ Commands:
                                    delegated and their transcripts
   scan <task>                      Credential-invariant scan of a task's live
                                    cell
+  workflow                         Workflows of agents, from ~/.anchi/workflows,
+                                   and their runs
   skills                           Skills agents can use
   triggers                         Agents' schedules and polls, with their next
                                    run and last result
@@ -243,6 +245,76 @@ Delete a finished task, the tasks it delegated and their transcripts
 Usage: anchi scan [options] <task>
 
 Credential-invariant scan of a task's live cell
+```
+
+### `anchi workflow`
+
+```text
+Usage: anchi workflow [options] [command]
+
+Workflows of agents, from ~/.anchi/workflows, and their runs
+
+Commands:
+  start [options] <workflow>  Start a run; it goes on in the daemon
+  runs [options]              List runs, newest first
+  show [options] <run>        A run's steps, their tasks and its values
+  cancel <run>                End a run and cancel the task it waits for
+  resume [options] <run>      Run the last step of a stopped run again, or
+                              another of its steps
+```
+
+#### `anchi workflow start`
+
+```text
+Usage: anchi workflow start [options] <workflow>
+
+Start a run; it goes on in the daemon
+
+Options:
+  -i, --input <name=value>  an input of the workflow; repeat for more (default:
+                            [])
+```
+
+#### `anchi workflow runs`
+
+```text
+Usage: anchi workflow runs [options]
+
+List runs, newest first
+
+Options:
+  --json      Print the run array as JSON
+```
+
+#### `anchi workflow show`
+
+```text
+Usage: anchi workflow show [options] <run>
+
+A run's steps, their tasks and its values
+
+Options:
+  --json      Print the run as JSON
+```
+
+#### `anchi workflow cancel`
+
+```text
+Usage: anchi workflow cancel [options] <run>
+
+End a run and cancel the task it waits for
+```
+
+#### `anchi workflow resume`
+
+```text
+Usage: anchi workflow resume [options] <run>
+
+Run the last step of a stopped run again, or another of its steps
+
+Options:
+  --at <state>   the step to run instead
+  --note <text>  added to the request of the step's agent
 ```
 
 ### `anchi skills`

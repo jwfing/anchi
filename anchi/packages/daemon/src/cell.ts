@@ -89,6 +89,11 @@ export class CellSession extends EventEmitter<{ exit: [string] }> {
   closed = false;
   exitReason = '';
 
+  /** Told to end, or ended: the process may still be there, but takes no more turns. */
+  get ending(): boolean {
+    return this.closed || this.exitReason !== '';
+  }
+
   constructor(
     readonly task: string,
     private child: ChildProcessWithoutNullStreams,

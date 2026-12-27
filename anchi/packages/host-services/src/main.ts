@@ -137,6 +137,10 @@ export class HostServices {
         },
         verify: (r) =>
           this.proxy.verify((r as Extract<ControlRequest, { op: 'verify' }>).connector),
+        'github.pull': (r) => {
+          const request = r as Extract<ControlRequest, { op: 'github.pull' }>;
+          return this.proxy.pullRequest(request.ref, request.protected);
+        },
         'vault.status': () => ({ ...this.vault.status(), legacy_files: 0 }),
         'vault.unlock': (r) => {
           const request = r as Extract<ControlRequest, { op: 'vault.unlock' }>;

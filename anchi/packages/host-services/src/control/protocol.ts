@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { PULL_REQUEST } from '../rules/access.ts';
 import { EGRESS_PATTERN } from '../rules/egress.ts';
 
 /**
@@ -56,6 +57,9 @@ export const registerSandboxSchema = z.strictObject({
     .max(30)
     .default([]),
   egress: z.array(z.string().regex(EGRESS_PATTERN)).max(100).nullable().default(null),
+  /** Connectors the sandbox may use for less than their credential allows (rules/access.ts). */
+  access: z.partialRecord(connector, z.enum(['read', 'comment'])).default({}),
+  comment_on: z.string().regex(PULL_REQUEST).nullable().default(null),
 });
 
 export const requestSchema = z.discriminatedUnion('op', [
@@ -104,6 +108,12 @@ export const requestSchema = z.discriminatedUnion('op', [
     allow: z.boolean(),
   }),
   z.strictObject({ op: z.literal('verify'), token, connector }),
+  z.strictObject({
+    op: z.literal('github.pull'),
+    token,
+    ref: z.string().regex(PULL_REQUEST),
+    protected: z.array(z.string().min(1).max(300)).max(100).default([]),
+  }),
   z.strictObject({ op: z.literal('vault.status'), token }),
   z.strictObject({
     op: z.literal('vault.unlock'),

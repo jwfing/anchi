@@ -237,7 +237,7 @@ export const HIGH_RISK: readonly [string, string, RegExp, string][] = [
   [
     'github-graphql',
     'github-api',
-    /graphql-mutation:.*\b(mergePullRequest|deleteRepository|updateRepository|(create|update|delete)BranchProtectionRule|(create|update|delete)Ruleset|deleteRef)\b/,
+    /graphql-mutation:.*\b(mergePullRequest|enqueuePullRequest|enablePullRequestAutoMerge|mergeBranch|deleteRepository|updateRepository|(create|update|delete)BranchProtectionRule|(create|update|delete)Ruleset|deleteRef)\b/,
     'a high-risk GitHub mutation',
   ],
   ['git-default-branch', 'github-git', /refs\/heads\/(main|master)$/, 'push to main or master'],

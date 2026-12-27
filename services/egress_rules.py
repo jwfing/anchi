@@ -858,7 +858,8 @@ HIGH_RISK = (
     (
         'github-graphql',
         'github-api',
-        r'graphql-mutation:.*\b(mergePullRequest|deleteRepository|updateRepository|'
+        r'graphql-mutation:.*\b(mergePullRequest|enqueuePullRequest|enablePullRequestAutoMerge|mergeBranch|'
+        r'deleteRepository|updateRepository|'
         r'(create|update|delete)BranchProtectionRule|(create|update|delete)Ruleset|deleteRef)\b',
         'a high-risk GitHub mutation',
     ),

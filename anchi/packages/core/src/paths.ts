@@ -22,6 +22,7 @@ export interface HomeLayout {
   agentsDir: string;
   templatesDir: string;
   imagesDir: string;
+  workflowsDir: string;
   dataDir: string;
   dbFile: string;
   runDir: string;
@@ -35,6 +36,7 @@ export function homeLayout(root = anchiHome()): HomeLayout {
     agentsDir: join(root, 'agents'),
     templatesDir: join(root, 'templates'),
     imagesDir: join(root, 'images'),
+    workflowsDir: join(root, 'workflows'),
     dataDir: join(root, 'data'),
     dbFile: join(root, 'data', 'anchi.db'),
     runDir: join(root, 'run'),

@@ -24,6 +24,10 @@ import { instructions, WORKDIR } from './prompt.ts';
 import type { Store } from './store.ts';
 import type { TeamCoordinator } from './team-coordinator.ts';
 import type { TeamWorker } from './team.ts';
+import type { TaskStep } from './workflows.ts';
+
+/** An agent as a task runs it: a workflow's step replaces what its file grants. */
+type TaskAgent = ResolvedAgent & { step?: TaskStep };
 
 export const IDLE_MS = 10 * 60_000;
 /** Cells doing work at once, unless `maxCells` in settings.yaml says otherwise. */
@@ -78,6 +82,7 @@ export interface HubOptions {
   layout: HomeLayout;
   store: Store;
   guest: Guest;
+  submitResult?(taskId: string, result: unknown): { ok: true };
   idleMs?: number;
   /** How long a task waits for a free cell (default 10 minutes). */
   roomWaitMs?: number;
@@ -114,7 +119,7 @@ export interface HubEvents {
   scanPartial: [{ taskId: string; agentId: string; files: number; reason: string }];
 }
 
-function cellKey(agent: ResolvedAgent, imageHash: string): string {
+function cellKey(agent: TaskAgent, imageHash: string): string {
   return JSON.stringify([
     agent.runtime,
     agent.image,
@@ -122,6 +127,7 @@ function cellKey(agent: ResolvedAgent, imageHash: string): string {
     agent.connectors,
     agent.sandbox,
     agent.egress ?? null,
+    ...(agent.step ? [agent.step.access, agent.step.commentOn] : []),
   ]);
 }
 
@@ -155,6 +161,10 @@ export class Hub extends EventEmitter<HubEvents> {
         if (!this.opts.onPolicyApproval) throw new Error('approvals are not available');
         await this.opts.onPolicyApproval(task, connector, id);
       },
+      submitResult: (id, result) => {
+        if (!this.opts.submitResult) throw new Error('workflows are not available');
+        return this.opts.submitResult(id, result);
+      },
     });
     this.reload();
   }
@@ -175,11 +185,22 @@ export class Hub extends EventEmitter<HubEvents> {
    * configured one changed; a file-defined agent resolves as its file says now, and
    * `runtimeMismatch` refuses the turn when that runtime no longer matches the task's.
    */
-  private agentFor(task: TaskRow): ResolvedAgent {
+  private agentFor(task: TaskRow): TaskAgent {
     const pinned = runtimeSchema.safeParse(task.runtime);
-    return (
-      (pinned.success && this.builtin(task.agentId, pinned.data)) || this.resolve(task.agentId)
-    );
+    const agent =
+      (pinned.success && this.builtin(task.agentId, pinned.data)) || this.resolve(task.agentId);
+    const step = this.opts.store.taskStep<TaskStep>(task.id);
+    if (!step) return agent;
+    const access = Object.entries(step.access);
+    return {
+      ...agent,
+      step,
+      connectors: access.map(([c]) => c) as ResolvedAgent['connectors'],
+      approvals: Object.fromEntries(access.filter(([, level]) => level === 'ask')),
+      // What the agent's file allows beyond its connectors was not given by the step.
+      highRisk: { ...agent.highRisk, disable: [] },
+      delegates: [],
+    };
   }
 
   /**
@@ -287,12 +308,15 @@ export class Hub extends EventEmitter<HubEvents> {
 
   // ── tasks ────────────────────────────────────────────────
 
-  createTask(agentId: string, text: string, trigger = 'user'): TaskRow {
+  createTask(agentId: string, text: string, trigger = 'user', step?: TaskStep): TaskRow {
     if (agentId.includes('/')) return this.opts.peers!().create(agentId, text);
     const state = this.state(agentId);
     if (!state.agent) throw new Error(`agent "${agentId}" has a config error: ${state.error}`);
     if (!text.trim()) throw new Error('empty task');
+    if (step && state.agent.execution)
+      throw new Error(`@${agentId} runs on another node, which cannot hold it to a step's access`);
     let task = this.opts.store.createTask({ agentId, trigger, title: text });
+    if (step) this.opts.store.setTaskStep(task.id, step);
     if (state.agent.execution) {
       this.opts.store.setExecution(task.id, state.agent.execution);
       task = this.getTask(task.id);
@@ -542,6 +566,10 @@ export class Hub extends EventEmitter<HubEvents> {
     }
     const events = this.opts.store.events(taskId);
     if (fresh) {
+      if (this.opts.store.taskStep(taskId))
+        throw new Error(
+          `${taskId} is a workflow's step; resume its run with anchi workflow resume`,
+        );
       const first = events.find((e) => e.event.type === 'input')?.event as
         { text?: string } | undefined;
       // The user asked for it, whatever started the original: a delegated task's fresh copy has
@@ -663,7 +691,7 @@ export class Hub extends EventEmitter<HubEvents> {
   private async execute(state: AgentState, job: Job, signal: AbortSignal): Promise<void> {
     let task = this.getTask(job.taskId);
     const agent = this.agentFor(task);
-    state.agent = agent;
+    if (!agent.step) state.agent = agent;
     if (task.execution) {
       const team = this.opts.team?.();
       if (!team) return this.finish(task.id, 'failed', 'remote execution is not configured');
@@ -867,13 +895,13 @@ export class Hub extends EventEmitter<HubEvents> {
 
   private async cellFor(
     task: TaskRow,
-    agent: ResolvedAgent,
+    agent: TaskAgent,
     hash: string,
     signal: AbortSignal,
   ): Promise<LiveCell> {
     const key = cellKey(agent, hash);
     const existing = this.cells.get(task.id);
-    if (existing && !existing.session.closed && existing.key === key) {
+    if (existing && !existing.session.ending && existing.key === key) {
       clearTimeout(existing.idle);
       // `idle` means "has a live idle timer": a stale handle would let the room-making loop
       // and places() take this cell as idle and close it mid-turn.
@@ -952,11 +980,23 @@ export class Hub extends EventEmitter<HubEvents> {
       egress: agent.egress,
       highRiskDisabled: agent.highRisk.disable,
       accounts: agent.accounts,
+      ...(agent.step
+        ? {
+            access: {
+              levels: Object.fromEntries(
+                Object.entries(agent.step.access).filter(
+                  (e): e is [string, 'read' | 'comment'] => e[1] === 'read' || e[1] === 'comment',
+                ),
+              ),
+              commentOn: agent.step.commentOn,
+            },
+          }
+        : {}),
     });
     const session = new CellSession(task.id, child, this.opts.guest.transport?.startTimeoutMs);
     // The cell belongs to this task; its tool calls act as this task's agent.
     session.toolHandler = (frame) => {
-      const context = { task: this.getTask(task.id), agent: this.resolve(agent.id) };
+      const context = { task: this.getTask(task.id), agent: this.agentFor(this.getTask(task.id)) };
       const relayed = this.opts.worker?.().relay(context.task, context.agent, frame);
       if (relayed) return relayed.finally(this.block(task.id));
       return this.tools.call(context, frame.tool, frame.args);
@@ -1056,6 +1096,11 @@ export class Hub extends EventEmitter<HubEvents> {
   /** Wakes tasks waiting for a cell, to check again (cells or settings changed). */
   roomChanged() {
     for (const resolve of this.roomWaiters.splice(0)) resolve();
+  }
+
+  /** Closes a task's cell now instead of at the idle timeout; one in a turn is left alone. */
+  releaseCell(taskId: string): void {
+    if (this.cells.get(taskId)?.idle) void this.closeCell(taskId, 'its workflow ended');
   }
 
   /**

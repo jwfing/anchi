@@ -132,3 +132,14 @@ export function agentActivity(
   if (last) return { tone: 'idle', text: last.title };
   return { tone: 'idle', text: agent.description ?? 'No tasks yet' };
 }
+
+/** Whether an agent has work under way: a turn running or queued, or a write that waits for you. */
+export function agentActive(model: Model, agent: AgentSummary): boolean {
+  return (
+    agent.running > 0 ||
+    agent.queued > 0 ||
+    model.approvals.some((a) => a.agent === agent.id) ||
+    // Another machine's agent reports no counts; the tasks it was given from here say it.
+    agentTasks(model, agent.id).some((t) => t.status === 'running' || t.status === 'queued')
+  );
+}

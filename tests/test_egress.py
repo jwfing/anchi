@@ -603,6 +603,10 @@ class DecisionTests(unittest.TestCase):
             risk('POST', 'api.github.com', '/graphql', b'{"query":"mutation { mergePullRequest(input: {}) { x } }"}'),
             'github-graphql',
         )
+        # Merging through the queue, or later, is merging.
+        for name in ('enqueuePullRequest', 'enablePullRequestAutoMerge', 'mergeBranch'):
+            body = b'{"query":"mutation { %s(input: {}) { x } }"}' % name.encode()
+            self.assertEqual(risk('POST', 'api.github.com', '/graphql', body), 'github-graphql')
         self.assertIsNone(risk('POST', 'api.github.com', '/graphql', b'{"query":"query { viewer { login } }"}'))
         # The mutation's name is found after a comment or another operation.
         self.assertEqual(
