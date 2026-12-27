@@ -52,7 +52,7 @@ class LocalBackend implements SandboxBackend {
   failCreate = false;
   failDestroy = false;
   failSave = false;
-  slowSave = false;
+  slowSave = '';
   gone = false;
   constructor(
     private readonly dir: string,
@@ -77,7 +77,7 @@ class LocalBackend implements SandboxBackend {
     if (line.includes('sha256sum')) return spawn('sh', ['-c', 'cat >/dev/null']);
     if (line.includes('-cz')) {
       this.calls.push('save');
-      if (this.slowSave) return spawn('sh', ['-c', 'echo part; exec sleep 60']);
+      if (this.slowSave) return spawn('sh', ['-c', this.slowSave]);
       if (this.failSave) return spawn('sh', ['-c', 'echo part; exit 2']);
     }
     if (line.includes('tar -xz')) this.calls.push('restore');
@@ -329,10 +329,13 @@ describe('cells in sandboxes', () => {
     await expect.poll(() => readFileSync(join(dir, 'host/sandboxes.json'), 'utf8')).toBe('{}');
   });
 
-  it('gives up a save that does not end, and keeps the sandbox', async () => {
+  it.each([
+    ['goes on sending', 'echo part; exec sleep 60'],
+    ['closed its output', 'echo part; exec sleep 60 >&-'],
+  ])('gives up a save that %s without ending, and keeps the sandbox', async (_how, command) => {
     const session = new CellSession('dev', start());
     await session.ready;
-    backend.slowSave = true;
+    backend.slowSave = command;
     session.close();
     await session.exited();
     expect(calls.slice(3)).toEqual(['unregister', 'save']);

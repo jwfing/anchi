@@ -468,18 +468,28 @@ export class SandboxCells {
       },
     });
     const temporary = `${file}.${live.id}`;
-    const timer = setTimeout(
-      () => limit.destroy(new Error('it took too long')),
-      this.opts.saveTimeoutMs ?? HOME_SAVE_MS,
-    );
+    let timer: NodeJS.Timeout | undefined;
+    // Over all of it: a command can also close its output and never end.
+    const late = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(
+        () => reject(new Error('it took too long')),
+        this.opts.saveTimeoutMs ?? HOME_SAVE_MS,
+      );
+    });
+    const packed = pipeline(
+      child.stdout,
+      limit,
+      createWriteStream(temporary, { mode: 0o600 }),
+    ).then(() => ended);
+    packed.catch(() => {});
     try {
-      await pipeline(child.stdout, limit, createWriteStream(temporary, { mode: 0o600 }));
       // 1: a file changed while it was read.
-      const code = await ended;
+      const code = await Promise.race([packed, late]);
       if (code !== 0 && code !== 1) throw new Error(`tar ended with ${code}`);
       renameSync(temporary, file);
     } catch (err) {
       child.kill('SIGKILL');
+      limit.destroy();
       rmSync(temporary, { force: true });
       throw err;
     } finally {
