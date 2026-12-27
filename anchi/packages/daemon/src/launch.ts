@@ -33,6 +33,20 @@ export async function tryConnect(layout: HomeLayout): Promise<DaemonClient | und
   }
 }
 
+/**
+ * The daemon's client, or undefined when its socket is missing or refuses (nothing listens). Any
+ * other error, such as EACCES, says nothing about whether it runs and is thrown.
+ */
+export async function connectIfListening(layout: HomeLayout): Promise<DaemonClient | undefined> {
+  try {
+    return await DaemonClient.connect(layout.socketFile);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ECONNREFUSED') return undefined;
+    throw err;
+  }
+}
+
 /** Connects to the daemon, starting it in the background first if needed. */
 export async function connectOrStart(
   layout: HomeLayout,

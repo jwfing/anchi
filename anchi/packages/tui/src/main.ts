@@ -9,6 +9,7 @@ import {
   APP_VERSION,
   connectOrStart,
   chosenServer,
+  connectIfListening,
   connectRemote,
   daemonNotRunning,
   type DaemonClient,
@@ -1430,7 +1431,7 @@ daemon
     // missing socket proves it gone; an SSH or network failure leaves that open.
     const isUp = async () => {
       if (server.kind === 'local') {
-        const c = await tryConnect(layout);
+        const c = await connectIfListening(layout);
         c?.close();
         return c !== undefined;
       }

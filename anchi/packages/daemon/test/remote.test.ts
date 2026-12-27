@@ -12,7 +12,9 @@ import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { homeLayout } from '@anchi/core';
 import { REPO_ROOT } from '../src/host.ts';
+import { connectIfListening } from '../src/launch.ts';
 import {
   addServer,
   callbackPort,
@@ -145,6 +147,23 @@ describe('connectRemote', () => {
     );
     const err = await connectRemote(fakeServer(home), () => {}, 10_000).catch((e) => e);
     expect(daemonNotRunning(err)).toBe(true);
+  });
+
+  it('does not take an unreadable socket for a missing daemon', async () => {
+    const home = mkdtempSync(join('/tmp', 'ar-'));
+    const server = fakeDaemon(home, 'unused');
+    await new Promise((r) => server.once('listening', r));
+    chmodSync(join(home, 'run', 'daemon.sock'), 0o000);
+    const err = await connectRemote(fakeServer(home), () => {}, 10_000).catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(daemonNotRunning(err)).toBe(false);
+    expect(err.message).toMatch(/cannot connect to/);
+    // The local probe reports it as an error too, and still sees a missing socket as absent.
+    const layout = homeLayout(home);
+    await expect(connectIfListening(layout)).rejects.toMatchObject({ code: 'EACCES' });
+    await expect(connectIfListening(homeLayout(mkdtempSync(join('/tmp', 'ar-'))))).resolves.toBe(
+      undefined,
+    );
   });
 
   it('does not take a dropped SSH connection for a missing daemon', async () => {
