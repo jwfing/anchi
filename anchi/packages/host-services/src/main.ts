@@ -59,6 +59,7 @@ export class HostServices {
       approvals: this.approvals,
       audit: this.audit,
       modesFile: this.paths.serviceModes,
+      ledgerFile: this.paths.serviceWrites,
     });
     this.proxy = new HostProxy({
       ca: this.ca,
@@ -224,6 +225,7 @@ export class HostServices {
   async stop(): Promise<void> {
     await this.proxy.stop();
     await this.control.stop();
+    this.services.close();
     this.vault.lock();
   }
 }

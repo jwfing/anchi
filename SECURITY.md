@@ -234,7 +234,8 @@ Slack in a sandbox has no placeholder. The services process opens one more socke
 takes four fixed operations there (list channels, read a channel or thread, post), checks every
 field, and calls `slack.com` itself. The socket says who asks, a request cannot. A post is held to
 the task's level and to the user's approval mode, shown whole before it is approved, sent at most
-once per request, and not sent for a task that ended meanwhile. The bot's token reaches every channel the
+once per request id (ids and the limit of 200 a day are kept on disk), and not sent for a task
+that ended meanwhile. The bot's token reaches every channel the
 bot is in: agents with the connector can read all of them, and what they read is untrusted text.
 
 A [workflow](docs/WORKFLOWS.md) step replaces its agent's grants with the access its file names, and

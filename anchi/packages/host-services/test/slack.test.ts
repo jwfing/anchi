@@ -12,6 +12,7 @@ import { Audit } from '../src/proxy/audit.ts';
 import { CertificateAuthority } from '../src/proxy/ca.ts';
 import { HostProxy, type SandboxRegistration } from '../src/proxy/proxy.ts';
 import { ConnectorServices } from '../src/services/connectors.ts';
+import { WriteLedger } from '../src/services/ledger.ts';
 import { Vault } from '../src/vault/store.ts';
 
 const TOKEN = `xoxb-${'1'.repeat(40)}`;
@@ -27,6 +28,8 @@ let audit: Audit;
 let services: ConnectorServices;
 let proxy: HostProxy;
 let modesFile: string;
+let ledgerFile: string;
+let resolve: () => Promise<void>;
 
 beforeAll(async () => {
   execFileSync(
@@ -64,9 +67,13 @@ const make = () =>
     approvals,
     audit,
     modesFile,
+    ledgerFile,
     keepaliveMs: 20,
     network: {
-      resolve: async () => ({ address: '127.0.0.1', reason: null }),
+      resolve: async () => {
+        await resolve();
+        return { address: '127.0.0.1', reason: null };
+      },
       port: () => (upstream.address() as { port: number }).port,
       ca: readFileSync(join(root, 'up.pem'), 'utf8'),
     },
@@ -84,6 +91,8 @@ beforeEach(() => {
   const state = mkdtempSync(join(root, 'a-'));
   audit = new Audit(join(state, 'audit.jsonl'));
   modesFile = join(state, 'services.json');
+  ledgerFile = join(state, 'writes.sqlite3');
+  resolve = async () => {};
   services = make();
   proxy = new HostProxy({
     ca: new CertificateAuthority(join(root, 'ca')),
@@ -204,7 +213,7 @@ describe('Slack for sandboxes', () => {
     expect(new URLSearchParams(seen[2]!.url.split('?')[1]).get('ts')).toBe('1.1');
     expect(seen[0]!.authorization).toBe(`Bearer ${TOKEN}`);
     expect(rows().at(-1)).toMatchObject({ event: 'service', op: 'replies', task: 'dev' });
-    expect(readFileSync(audit.file, 'utf8')).not.toMatch(/xoxb|1\.1/);
+    expect(readFileSync(audit.file, 'utf8')).not.toMatch(/xoxb|thread_ts|"1\.1"/);
   });
 
   it('keeps an answer within one readable line', async () => {
@@ -244,6 +253,55 @@ describe('Slack for sandboxes', () => {
     expect(seen.map((s) => [s.method, s.url, JSON.parse(s.body)])).toEqual([
       ['POST', '/api/chat.postMessage', { channel: 'C1', text: 'hello', thread_ts: '1.2' }],
     ]);
+  });
+
+  it('remembers request ids and the daily limit across a restart', () => {
+    const ledger = new WriteLedger(ledgerFile);
+    expect(statSync(ledgerFile).mode & 0o777).toBe(0o600);
+    const now = Date.now();
+    ledger.reserve('slack', 'a', 2, now);
+    ledger.reserve('slack', 'b', 2, now);
+    ledger.close();
+    const again = new WriteLedger(ledgerFile);
+    expect(() => again.reserve('slack', 'a', 9, now)).toThrow('REQUEST_ID_CONFLICT');
+    expect(() => again.reserve('slack', 'c', 2, now)).toThrow('DAILY_WRITE_LIMIT');
+    const later = now + 25 * 3600_000;
+    again.reserve('slack', 'c', 2, later);
+    // However old, an id is not usable again.
+    expect(() => again.reserve('slack', 'a', 2, later)).toThrow('REQUEST_ID_CONFLICT');
+    again.close();
+  });
+
+  it('refuses a repeated post after the services restarted', async () => {
+    const { slack } = (await register('dev')).services;
+    const request = post();
+    expect((await ask(slack!, request))?.ok).toBe(true);
+    const server = make().listener('slack', {
+      ...{ task: 'dev', agent: 'dev-agent', removed: false },
+      ...{ ask: new Set<string>(), access: { levels: {} } },
+    });
+    const path = join(root, 'again.sock');
+    await new Promise<void>((done) => server.listen(path, done));
+    expect((await ask(path, request))?.error).toBe('REQUEST_ID_CONFLICT');
+    server.close();
+    expect(seen.length).toBe(1);
+  });
+
+  it('sends nothing for a task that ended while the address was looked up', async () => {
+    let release!: () => void;
+    let waiting = false;
+    resolve = () => {
+      waiting = true;
+      return new Promise((done) => (release = done));
+    };
+    const { slack } = (await register('dev')).services;
+    const held = ask(slack!, post());
+    await vi.waitFor(() => expect(waiting).toBe(true));
+    await proxy.unregisterSandbox('dev');
+    release();
+    expect(await held).toBeUndefined();
+    await vi.waitFor(() => expect(rows().at(-1)).toMatchObject({ event: 'service' }));
+    expect(seen).toEqual([]);
   });
 
   it('refuses every post of a task that may only read', async () => {

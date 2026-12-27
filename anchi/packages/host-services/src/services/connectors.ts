@@ -6,6 +6,7 @@ import type { CredentialStore } from '../credentials/store.ts';
 import type { Approvals } from '../proxy/approvals.ts';
 import type { Audit } from '../proxy/audit.ts';
 import { readBody, resolvePublic, upstreamRequest } from '../proxy/upstream.ts';
+import { WriteLedger } from './ledger.ts';
 import { runSlack, SLACK_HOST, type SlackCall, slackRequest, slackResult } from './slack.ts';
 
 /** Who asks, as the sandbox's registration says; nothing in a request can change it. */
@@ -26,7 +27,6 @@ const ANSWER_MAX = 8 * 1024 * 1024;
 const KEEPALIVE_MS = 30_000;
 const DAILY_WRITES = 200;
 const REQUEST_ID = /^[0-9a-f]{32}$/;
-const REQUEST_IDS_MAX = 10_000;
 
 type Mode = 'auto' | 'ask';
 
@@ -38,8 +38,7 @@ type Mode = 'auto' | 'ask';
  */
 export class ConnectorServices {
   private modes: Partial<Record<ServiceConnector, Mode>> = {};
-  private readonly used = new Set<string>();
-  private writes = { day: '', count: 0 };
+  private readonly ledger: WriteLedger;
 
   constructor(
     private readonly deps: {
@@ -48,6 +47,8 @@ export class ConnectorServices {
       audit: Audit;
       /** Where the authorization modes are kept; in memory only without it. */
       modesFile?: string;
+      /** Where the ids of writes are kept; in memory only without it. */
+      ledgerFile?: string;
       keepaliveMs?: number;
       /** Tests point Slack at a local server. */
       network?: {
@@ -57,6 +58,7 @@ export class ConnectorServices {
       };
     },
   ) {
+    this.ledger = new WriteLedger(deps.ledgerFile);
     if (!deps.modesFile || !existsSync(deps.modesFile)) return;
     try {
       const saved = JSON.parse(readFileSync(deps.modesFile, 'utf8')) as Record<string, unknown>;
@@ -193,12 +195,10 @@ export class ConnectorServices {
         if (caller.access.levels[id]) throw new ControlError('READ_ONLY_TASK');
         if (typeof requestId !== 'string' || !REQUEST_ID.test(requestId))
           throw new ControlError('BAD_REQUEST_ID');
-        // One id is one write, whatever became of it.
-        if (this.used.has(requestId)) throw new ControlError('REQUEST_ID_CONFLICT');
-        if (this.used.size >= REQUEST_IDS_MAX) this.used.clear();
-        this.used.add(requestId);
         // Not after the user was asked: without a token there is nothing to approve.
         this.deps.credentials.serviceToken(id);
+        // One id is one write, whatever becomes of it.
+        this.ledger.reserve(id, requestId, DAILY_WRITES);
         if (caller.ask.has(id) || this.rules()[id] === 'ask') {
           const outcome = await this.deps.approvals.ask({
             task,
@@ -216,28 +216,29 @@ export class ConnectorServices {
         }
       } else if (requestId !== undefined) throw new ControlError('BAD_REQUEST');
       // Ended while the user was asked: approving it must not act for a task that is gone.
-      if (caller.removed || gone()) throw new ControlError('TASK_ENDED');
+      const check = () => {
+        if (caller.removed || gone()) throw new ControlError('TASK_ENDED');
+      };
+      check();
       const token = this.deps.credentials.serviceToken(id);
-      if (write) this.countWrite();
       decision = write ? 'write' : 'read';
-      return await runSlack(request, this.slack(token));
+      return await runSlack(request, this.slack(token, check));
     } finally {
       row(decision);
     }
   }
 
-  private countWrite(): void {
-    const day = new Date().toISOString().slice(0, 10);
-    if (this.writes.day !== day) this.writes = { day, count: 0 };
-    if (this.writes.count >= DAILY_WRITES) throw new ControlError('DAILY_WRITE_LIMIT');
-    this.writes.count++;
+  close(): void {
+    this.ledger.close();
   }
 
-  private slack(token: string): SlackCall {
+  /** `check` runs right before the request leaves, and throws when it must not. */
+  private slack(token: string, check: () => void = () => {}): SlackCall {
     const { network } = this.deps;
     return async (method, path, body) => {
       const { address } = await (network?.resolve ?? resolvePublic)(SLACK_HOST);
       if (!address) throw new ControlError('PROVIDER_UNREACHABLE');
+      check();
       const data = body === null ? null : Buffer.from(JSON.stringify(body));
       // Once a write was sent, only Slack's answer says whether it happened.
       const lost = () =>
