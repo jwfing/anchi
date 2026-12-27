@@ -17,6 +17,7 @@ import {
   addServer,
   callbackPort,
   connectRemote,
+  daemonNotRunning,
   listServers,
   parseServer,
   probeServer,
@@ -142,6 +143,22 @@ describe('connectRemote', () => {
     await expect(connectRemote(fakeServer(home), () => {}, 10_000)).rejects.toThrow(
       /cannot reach the Anchi daemon on test: anchi-bridge: the Anchi daemon is not running/,
     );
+    const err = await connectRemote(fakeServer(home), () => {}, 10_000).catch((e) => e);
+    expect(daemonNotRunning(err)).toBe(true);
+  });
+
+  it('does not take a dropped SSH connection for a missing daemon', async () => {
+    const home = mkdtempSync(join('/tmp', 'ar-'));
+    const ssh = join(home, 'dead-ssh');
+    writeFileSync(
+      ssh,
+      '#!/bin/sh\necho "ssh: connect to host box port 22: Network is unreachable" >&2\nexit 255\n',
+    );
+    chmodSync(ssh, 0o755);
+    const target = { kind: 'remote' as const, name: 'test', ssh: [ssh] };
+    const err = await connectRemote(target, () => {}, 10_000).catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(daemonNotRunning(err)).toBe(false);
   });
 });
 

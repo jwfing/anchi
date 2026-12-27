@@ -10,6 +10,7 @@ import {
   connectOrStart,
   chosenServer,
   connectRemote,
+  daemonNotRunning,
   type DaemonClient,
   installAutostart,
   listServers,
@@ -1425,16 +1426,29 @@ daemon
     if (!client) return console.log('daemon not running');
     await client.call('daemon.shutdown');
     client.close();
-    // The daemon accepts the request before it has saved sandbox homes and exited.
+    // The daemon accepts the request before it has saved sandbox homes and exited. Only a
+    // missing socket proves it gone; an SSH or network failure leaves that open.
     const isUp = async () => {
-      const c = await (server.kind === 'local' ? tryConnect(layout) : connectRemote(server)).catch(
-        () => undefined,
-      );
-      c?.close();
-      return c !== undefined;
+      if (server.kind === 'local') {
+        const c = await tryConnect(layout);
+        c?.close();
+        return c !== undefined;
+      }
+      try {
+        (await connectRemote(server, () => {}, 15_000)).close();
+        return true;
+      } catch (err) {
+        if (daemonNotRunning(err)) return false;
+        throw err;
+      }
     };
-    if (!(await waitUntilGone(isUp, 60_000))) {
-      fail('daemon was asked to stop but still runs after 60 seconds; see: anchi daemon status');
+    const { gone, error } = await waitUntilGone(isUp, 60_000);
+    if (!gone) {
+      fail(
+        'daemon was asked to stop but is not confirmed gone after 60 seconds' +
+          (error ? ` (${error.message})` : '') +
+          '; see: anchi daemon status',
+      );
     }
     console.log('daemon stopped');
   });
