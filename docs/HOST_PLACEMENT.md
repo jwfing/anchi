@@ -1,6 +1,6 @@
 # Host placement: Anchi without a VM
 
-The host placement is the daemon's default on your computer (`ANCHI_GUEST` unset or `host`): your own `claude` and `codex` sessions, with no VM and no agents. Agents run in task cells on a [remote server](REMOTE_SERVER.md) instead. Anchi's egress proxy, vault and approvals run on the computer as you, in one process the daemon starts on its own Node; Claude Code's and Codex's own sandboxes keep each session's commands away from the vault and the network, so that every request leaves through the proxy, with placeholders where a credential would be. The design and what was verified are in [the plan](architecture/HOST_PLACEMENT_PLAN.md) and [the TypeScript services plan](architecture/HOST_SERVICES_TS_PLAN.md).
+The host placement is the daemon's default on your computer (`ANCHI_GUEST` unset or `host`): your own `claude` and `codex` sessions, with no VM. Agents run in task cells on a [remote server](REMOTE_SERVER.md), or in [task sandboxes](#agents-in-task-sandboxes) when you turn them on. Anchi's egress proxy, vault and approvals run on the computer as you, in one process the daemon starts on its own Node; Claude Code's and Codex's own sandboxes keep each session's commands away from the vault and the network, so that every request leaves through the proxy, with placeholders where a credential would be. The design and what was verified are in [the plan](architecture/HOST_PLACEMENT_PLAN.md) and [the TypeScript services plan](architecture/HOST_SERVICES_TS_PLAN.md).
 
 ```text
 your terminal / IDE
@@ -21,7 +21,7 @@ What you get:
 - the audit log of what sessions reached, in `~/.anchi/host/audit.jsonl`;
 - no VM, no Python, no change to how you start a session.
 
-What you do not get: agents, triggers, delegation and teams, which need a cell on a remote server. A host-placement daemon refuses `tasks.create` (`HOST_PLACEMENT`). The boundary is also weaker than a remote server's cells; read [Boundary](#boundary) before relying on it.
+Agents, triggers, delegation and teams need a cell on a remote server, or [task sandboxes](#agents-in-task-sandboxes); without either, a host-placement daemon refuses `tasks.create` (`HOST_PLACEMENT`). The boundary is also weaker than a remote server's cells; read [Boundary](#boundary) before relying on it.
 
 ## Requirements
 
@@ -72,6 +72,34 @@ Only the hosts of connectors you connected are terminated and inspected (`api.gi
 
 `anchi host status` says whether the services run and the settings are in place, and whether the shim directory comes first on `PATH`. Tools that bundle their own `claude` binary (some IDE extensions) do not pick the shim up; their commands still go through the sandbox proxy, but their model traffic and placeholders are not set.
 
+## Agents in task sandboxes
+
+With `sandboxes` in `~/.anchi/settings.yaml`, agents run from your computer too, each task in a sandbox made for it and removed after it:
+
+```yaml
+sandboxes: sbx            # or instabox
+```
+
+```yaml
+sandboxes:
+  default: sbx
+  agents:
+    reviewer: instabox    # an exception, by agent id
+```
+
+- `sbx`: a microVM on this computer ([Docker Sandboxes](https://docs.docker.com/sandboxes/)), with a Docker Engine of its own. Sign in with `sbx login`, run `sbx settings set ssh.agentForwardingEnabled false` and `sbx daemon restart`; Anchi starts no sandbox while SSH agent forwarding is on.
+- `instabox`: a cloud VM per task, billed to your instabox account, on a plan that allows turning the idle pause off. Sign in with `instabox login`. The agent runs in a container on it, without Docker.
+
+Restart the daemon after changing the setting. Turning it on also imports your Claude Code and Codex logins into the vault, for the agents' own model calls (`claudeAutoImport: false` and `codexAutoImport: false` turn that off). A sandbox holds placeholders only, has no network, and reaches the proxy through a relay over the stdio of one command; its rules are those of a cell. All its traffic goes through this computer, so a sleeping computer stops its tasks, and a remote sandbox is as fast as your connection.
+
+Each task has its own home. It is saved to `~/.anchi/host/homes` when the sandbox ends (ten idle minutes after the last turn), without caches and `node_modules` and up to 1 GB, and comes back when you continue the task. New tasks start empty. After a crash the next start of the daemon saves the homes and removes the sandboxes it had written down. An instabox VM deletes itself after 24 hours in any case.
+
+For `sbx`, the Linux builds of Node.js, Claude Code and Codex are downloaded once per version (checked against pinned SHA-256 sums, kept in `~/.anchi/host/tools`), so the first task takes longer: Codex alone is 150 MB from GitHub. An instabox VM downloads its own for every task.
+
+In the sandbox's Docker, images are pulled through the proxy: an agent with an egress list needs the registry's hosts in it. Containers reach the network only with `--network host`, and HTTPS from inside them needs the proxy's CA (`/etc/ssl/certs/ca-certificates.crt`).
+
+Not available in sandboxes yet: Hermes, custom images, polling triggers, and the connectors that run as services on a remote server (Slack, Notion, Gmail, Drive, X, Reddit). An agent that needs one is refused with the reason. A local sandbox also lacks the C toolchain, Go and Rust versions of the cell image.
+
 ## Boundary
 
 What holds, with the sandbox on and the settings written:
@@ -96,4 +124,4 @@ anchi daemon stop
 rm -rf ~/.anchi/host          # the proxy's CA, the audit log and the vault of this placement
 ```
 
-The daemon keeps running as the host placement with nothing enabled; to run agents, set up a [remote server](REMOTE_SERVER.md).
+The daemon keeps running as the host placement with nothing enabled; to run agents, set up a [remote server](REMOTE_SERVER.md) or [task sandboxes](#agents-in-task-sandboxes).

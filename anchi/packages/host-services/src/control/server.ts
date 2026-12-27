@@ -134,6 +134,8 @@ export class ControlServer {
       );
       return;
     }
+    // Reading a large home takes longer than any other answer.
+    if (request.op === 'sandbox.scan') socket.setTimeout(10 * 60_000);
     const handler = this.handlers[request.op];
     if (!handler) return answer({ ok: false, error: 'UNKNOWN_OP' });
     try {

@@ -28,6 +28,16 @@ const START_HINTS: Record<string, string> = {
   TOO_MANY_CELLS:
     'too many cells are alive in the guest; try again when a task finishes (after updating Anchi, `anchi setup install` raises the guest’s limit)',
   EGRESS_UNAVAILABLE: 'the egress proxy is not running; run `anchi setup install`',
+  SBX_UNAVAILABLE: 'install Docker Sandboxes and sign in: `sbx login`',
+  SBX_SSH_AGENT_FORWARDING:
+    'sandboxes could sign with your SSH keys; run `sbx settings set ssh.agentForwardingEnabled false`, then `sbx daemon restart`',
+  INSTABOX_UNAVAILABLE: 'install the instabox CLI and sign in: `instabox login`',
+  SANDBOX_IMAGE_UNSUPPORTED:
+    'task sandboxes run the built-in image only; remove `image` from the agent',
+  SANDBOX_RUNTIME_UNSUPPORTED: 'task sandboxes run Claude Code and Codex agents',
+  SANDBOX_MODE_UNSUPPORTED: 'the sandbox is the boundary; set the agent’s `sandbox` to `cell`',
+  SANDBOX_CONNECTOR_UNSUPPORTED:
+    'this connector runs on a remote server only; remove it from the agent',
   AGENT_HOME_LINK:
     "a link, file or directory is in the way of a file Anchi writes in the agent's home in the guest (the path after the colon); remove it there (see Troubleshooting) or delete the agent",
   DISK_FULL:

@@ -1263,6 +1263,11 @@ class EgressProxy:
         if decision.action == 'pass':
             audit(entry)
             return None
+        if req.scheme != 'https':
+            # The credential would leave unencrypted.
+            entry['decision'] = 'deny:not-https'
+            audit(entry)
+            return 403, f'anchi: credentials for {host} are sent over HTTPS only\n'.encode(), None
         # A streamed git push is checked by its ref updates on the way (PushInspector).
         push = streamed and not late and flow.metadata.get('anchi-push') is True
         if streamed and not push and not (decision.rule.kind == 'aws_sigv4' and (decision.op or '').startswith('s3:')):

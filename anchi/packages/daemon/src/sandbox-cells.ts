@@ -1,0 +1,576 @@
+import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import {
+  copyFileSync,
+  cpSync,
+  createReadStream,
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { PassThrough, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import type { ControlClient } from '@anchi/host-services/client';
+import { GuestError, NAME } from './guest.ts';
+import { REPO_ROOT } from './host.ts';
+import { type HostPaths, PROXY_CONNECTORS } from './host-placement.ts';
+import {
+  type RunningSandbox,
+  type SandboxBackend,
+  type SandboxCell,
+  type SandboxRegistrar,
+  SbxBackend,
+  startSandbox,
+} from './sandbox.ts';
+import { InstaboxBackend } from './sandbox-instabox.ts';
+import { sandboxTools, ToolCache } from './sandbox-tools.ts';
+
+/**
+ * The cell commands of a daemon without a guest, carried out in sandboxes made per task: what
+ * `anchi-cell start|list|reap|stop|skills|purge-agent|audit` do on a server. There are no images
+ * to build: a sandbox gets its tools when it starts, and an agent with its own image is refused.
+ */
+
+export const BACKENDS = ['sbx', 'instabox'] as const;
+export type BackendName = (typeof BACKENDS)[number];
+
+/** `sandboxes` in ~/.anchi/settings.yaml: a backend, or a default with exceptions per agent. */
+export interface SandboxSettings {
+  default: BackendName;
+  agents: Record<string, BackendName>;
+}
+
+/** Undefined when the user has not turned sandboxes on; a setting it cannot read throws. */
+export function sandboxSettings(value: unknown): SandboxSettings | undefined {
+  if (value === undefined || value === null || value === false) return undefined;
+  const backend = (v: unknown): BackendName => {
+    if (BACKENDS.includes(v as BackendName)) return v as BackendName;
+    throw new Error(`settings.yaml: sandboxes must be ${BACKENDS.join(' or ')}`);
+  };
+  if (typeof value === 'string') return { default: backend(value), agents: {} };
+  const { default: fallback, agents } = value as { default?: unknown; agents?: unknown };
+  return {
+    default: backend(fallback),
+    agents: Object.fromEntries(
+      Object.entries((agents ?? {}) as Record<string, unknown>).map(([id, v]) => [id, backend(v)]),
+    ),
+  };
+}
+
+/** From nothing, a remote sandbox builds its image; the cell's runner answers only after that. */
+export const SANDBOX_START_MS = 15 * 60_000;
+export const HOME_MAX_BYTES = 1024 * 1024 * 1024;
+const AUDIT_MAX_ROWS = 2000;
+const SKILLS_MAX = 6 * 1024 * 1024;
+const SKILL_PATH =
+  /^(\.claude-plugin\/plugin\.json|skills\/[a-z0-9][a-z0-9-]{0,39}\/[A-Za-z0-9._ /-]{1,200})$/;
+/** Made again by the tools that own them, or written by Anchi at every start. */
+const NOT_SAVED = [
+  './.cache',
+  './.npm',
+  './.docker',
+  './.cargo/registry',
+  './.codex/auth.json',
+  './.codex/config.toml',
+  './.codex/skills',
+  'node_modules',
+];
+
+/** A process-like handle on a cell whose sandbox is still being made. */
+class CellChild extends EventEmitter {
+  readonly stdin = new PassThrough();
+  readonly stdout = new PassThrough();
+  readonly stderr = new PassThrough();
+  exitCode: number | null = null;
+  private killed_ = false;
+  onKill?: () => void;
+
+  kill(): boolean {
+    this.killed_ = true;
+    this.onKill?.();
+    return true;
+  }
+
+  get killed(): boolean {
+    return this.killed_;
+  }
+
+  /** Emitted once its output was read, as `close` is for a process. */
+  finish(code: number): void {
+    this.exitCode = code;
+    this.stderr.end();
+    this.stdout.end();
+    this.stdout.resume();
+    setImmediate(() => this.emit('close', code, null));
+  }
+}
+
+interface Live {
+  id: string;
+  agent: string;
+  backend: SandboxBackend;
+  running?: RunningSandbox;
+  /** Resolves when the sandbox is gone. */
+  closed: Promise<void>;
+  /** The home was saved after the last turn began. */
+  saved: boolean;
+  saving?: Promise<void>;
+}
+
+/** What is needed to find a sandbox again after a crash. */
+interface Trace {
+  task: string;
+  backend: BackendName;
+  /**
+   * Its home holds work not saved yet. Not before the runner started: until then the home may
+   * not have been put back, and saving it would replace the task's work with nothing.
+   */
+  unsaved: boolean;
+}
+
+export interface SandboxCellsOptions {
+  paths: HostPaths;
+  settings: SandboxSettings;
+  registrar: SandboxRegistrar;
+  log?: (line: string) => void;
+  /** Replaced by tests. */
+  backends?: Partial<Record<BackendName, SandboxBackend>>;
+  runnerDir?: string;
+  cache?: ToolCache;
+}
+
+export class SandboxCells {
+  private readonly live = new Map<string, Live>();
+  private readonly cache: ToolCache;
+  private readonly backends: Record<BackendName, SandboxBackend>;
+  private readonly log: (line: string) => void;
+  private readonly runnerDir: string;
+
+  constructor(private readonly opts: SandboxCellsOptions) {
+    const { paths } = opts;
+    this.log = opts.log ?? (() => {});
+    this.cache = opts.cache ?? new ToolCache(join(paths.root, 'tools'));
+    this.runnerDir = opts.runnerDir ?? join(REPO_ROOT, 'anchi/packages/cell-runner/dist');
+    this.backends = {
+      sbx: opts.backends?.sbx ?? new SbxBackend('sbx', (tool) => this.cache.path(tool)),
+      instabox: opts.backends?.instabox ?? new InstaboxBackend(join(paths.state, 'run/ssh')),
+    };
+  }
+
+  backendOf(agent: string): BackendName {
+    const { settings } = this.opts;
+    return (Object.hasOwn(settings.agents, agent) && settings.agents[agent]) || settings.default;
+  }
+
+  // ── cells ────────────────────────────────────────────────
+
+  /** `anchi-cell start` with its arguments; errors are printed as the guest prints them. */
+  start(args: string[]): ChildProcessWithoutNullStreams {
+    const child = new CellChild();
+    const fail = (err: unknown) => {
+      const { code, detail } =
+        err instanceof GuestError
+          ? err
+          : { code: 'SANDBOX_START_FAILED', detail: (err as Error).message };
+      child.stdout.write(`${JSON.stringify({ error: detail ? `${code}:${detail}` : code })}\n`);
+      child.finish(1);
+    };
+    this.run(args, child).catch(fail);
+    return child as unknown as ChildProcessWithoutNullStreams;
+  }
+
+  private parse(args: string[]): SandboxCell {
+    const [task = '', agent = '', image, hash, connectors = '-', sandbox, runtime, ask = '-'] =
+      args;
+    const [egress = '-', , highRisk = '-'] = args.slice(8);
+    const list = (v: string) => (v === '-' || !v ? [] : v.split(','));
+    if (!NAME.test(task) || !NAME.test(agent)) throw new GuestError('BAD_TASK');
+    if (hash !== 'base') throw new GuestError('SANDBOX_IMAGE_UNSUPPORTED', image);
+    if (runtime !== 'claude-code' && runtime !== 'codex')
+      throw new GuestError('SANDBOX_RUNTIME_UNSUPPORTED', runtime);
+    if (sandbox !== 'cell') throw new GuestError('SANDBOX_MODE_UNSUPPORTED', sandbox);
+    const other = list(connectors).filter((c) => !PROXY_CONNECTORS.includes(c as never));
+    if (other.length) throw new GuestError('SANDBOX_CONNECTOR_UNSUPPORTED', other.join(','));
+    return {
+      task,
+      agent,
+      runtime,
+      connectors: list(connectors),
+      ask: list(ask),
+      highRiskDisabled: list(highRisk),
+      ...(egress === '-'
+        ? {}
+        : { egress: JSON.parse(Buffer.from(egress, 'base64url').toString()) as string[] }),
+    };
+  }
+
+  private async run(args: string[], child: CellChild): Promise<void> {
+    const cell = this.parse(args);
+    const { task, agent } = cell;
+    // The previous sandbox of this task may still be saving its home.
+    const previous = this.live.get(task);
+    if (previous) {
+      if (previous.running) void previous.running.stop().catch(() => {});
+      await previous.closed;
+    }
+    const name = this.backendOf(agent);
+    const backend = this.backends[name];
+    const tools = sandboxTools(cell.runtime, backend.arch);
+    if (backend.localTools) await this.cache.ensure(tools);
+    const id = `${task.slice(0, 31).replace(/-+$/, '')}-${randomBytes(4).toString('hex')}`;
+    let gone!: () => void;
+    const live: Live = {
+      id,
+      agent,
+      backend,
+      saved: false,
+      closed: new Promise((resolve) => (gone = resolve)),
+    };
+    this.live.set(task, live);
+    // Before the sandbox exists, so a crash at any point still finds it.
+    this.remember(id, { task, backend: name, unsaved: false });
+    let removed = true;
+    try {
+      const running = await startSandbox(
+        id,
+        cell,
+        backend,
+        this.opts.registrar,
+        {
+          tools,
+          pack: () => this.pack(agent),
+          restore: () => this.restore(task, live),
+          save: () => (live.saved ? Promise.resolve() : this.save(task, live)),
+        },
+        (line) => {
+          if (line.startsWith('sandbox ')) removed = false;
+          this.log(line);
+        },
+      );
+      live.running = running;
+      this.remember(id, { task, backend: name, unsaved: true });
+      child.stdin.on('data', () => {
+        if (live.saved) this.remember(id, { task, backend: name, unsaved: true });
+        live.saved = false;
+      });
+      child.stdin.pipe(running.child.stdin);
+      running.child.stdin.on('error', () => {});
+      running.child.stdout.pipe(child.stdout, { end: false });
+      running.child.stderr.pipe(child.stderr, { end: false });
+      child.onKill = () => running.child.kill('SIGTERM');
+      if (child.killed) child.onKill();
+      await running.ended;
+      await running.stop().catch((err: Error) => {
+        removed = false;
+        this.log(`sandbox ${id} not removed: ${err.message}`);
+      });
+      child.finish(running.child.exitCode ?? 0);
+    } finally {
+      // A sandbox that could not be removed stays on record for the next start of the daemon.
+      if (removed) this.forget(id);
+      if (this.live.get(task) === live) this.live.delete(task);
+      gone();
+    }
+  }
+
+  list(): { task: string; agent: string; active: boolean }[] {
+    return [...this.live].map(([task, { agent }]) => ({ task, agent, active: true }));
+  }
+
+  async stop(task: string): Promise<void> {
+    const live = this.live.get(task);
+    if (!live) return;
+    await live.running?.stop();
+    await live.closed;
+  }
+
+  /**
+   * Removes what a daemon that did not stop cleanly left, saving each home first. Only the
+   * sandboxes it wrote down: others in the same account may belong to another computer. In the
+   * background; a task that continues meanwhile waits for its own.
+   */
+  reap(keep: string[] = []): string[] {
+    const running = new Set([...this.live.values()].map((live) => live.id));
+    const stale = Object.entries(this.records()).filter(
+      ([id, { task }]) => !keep.includes(task) && !running.has(id),
+    );
+    const byTask = new Map<string, [string, Trace][]>();
+    for (const entry of stale) {
+      const { task } = entry[1];
+      byTask.set(task, [...(byTask.get(task) ?? []), entry]);
+    }
+    for (const [task, traces] of byTask) {
+      const live: Live = {
+        id: traces[0]![0],
+        agent: '',
+        backend: this.backends[traces[0]![1].backend],
+        saved: false,
+        closed: Promise.resolve(),
+      };
+      live.closed = Promise.all(
+        traces.map(async ([id, { backend: name, unsaved }]) => {
+          const backend = this.backends[name];
+          if (unsaved)
+            await this.save(task, { ...live, id, backend }).catch((err: Error) =>
+              this.log(`the home of ${task} was not saved: ${err.message}`),
+            );
+          await backend
+            .destroy(id)
+            .then(() => this.forget(id))
+            .catch((err: Error) => this.log(`sandbox ${id} not removed: ${err.message}`));
+        }),
+      ).then(() => {
+        if (this.live.get(task) === live) this.live.delete(task);
+      });
+      if (!this.live.has(task)) this.live.set(task, live);
+    }
+    return [...byTask.keys()];
+  }
+
+  private get recordFile(): string {
+    return join(this.opts.paths.root, 'sandboxes.json');
+  }
+
+  private records(): Record<string, Trace> {
+    try {
+      const value = JSON.parse(readFileSync(this.recordFile, 'utf8')) as Record<string, Trace>;
+      return Object.fromEntries(
+        Object.entries(value).filter(
+          ([id, r]) => NAME.test(id) && NAME.test(r.task) && BACKENDS.includes(r.backend),
+        ),
+      );
+    } catch {
+      return {};
+    }
+  }
+
+  private writeRecords(records: Record<string, Trace>): void {
+    writeFileSync(`${this.recordFile}.new`, JSON.stringify(records), { mode: 0o600 });
+    renameSync(`${this.recordFile}.new`, this.recordFile);
+  }
+
+  private remember(id: string, trace: Trace): void {
+    this.writeRecords({ ...this.records(), [id]: trace });
+  }
+
+  private forget(id: string): void {
+    const records = this.records();
+    delete records[id];
+    this.writeRecords(records);
+  }
+
+  // ── homes ────────────────────────────────────────────────
+
+  private home(task: string): string {
+    if (!NAME.test(task)) throw new GuestError('BAD_TASK');
+    return join(this.opts.paths.homes, `${task}.tgz`);
+  }
+
+  /** The home as the sandbox packs it. Kept as it is: this computer never unpacks it. */
+  private save(task: string, live: Live): Promise<void> {
+    live.saving ??= this.saveHome(task, live).finally(() => (live.saving = undefined));
+    return live.saving;
+  }
+
+  private async saveHome(task: string, live: Live): Promise<void> {
+    const file = this.home(task);
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    const excludes = NOT_SAVED.map((path) => `--exclude='${path}'`).join(' ');
+    const child = live.backend.spawn(
+      live.id,
+      ['sh', '-c', `cd /home/agent && exec tar -cz ${excludes} .`],
+      'root',
+    );
+    child.stdin.end();
+    child.stderr.resume();
+    const ended = new Promise<number>((resolve, reject) => {
+      child.on('error', reject);
+      child.on('close', (code) => resolve(code ?? -1));
+    });
+    ended.catch(() => {});
+    let size = 0;
+    const limit = new Transform({
+      transform(chunk: Buffer, _encoding, done) {
+        size += chunk.length;
+        done(size > HOME_MAX_BYTES ? new Error('larger than 1 GB') : null, chunk);
+      },
+    });
+    const temporary = `${file}.${live.id}`;
+    try {
+      await pipeline(child.stdout, limit, createWriteStream(temporary, { mode: 0o600 }));
+      // 1: a file changed while it was read.
+      const code = await ended;
+      if (code !== 0 && code !== 1) throw new Error(`tar ended with ${code}`);
+      renameSync(temporary, file);
+      live.saved = true;
+      const trace = this.records()[live.id];
+      if (trace) this.remember(live.id, { ...trace, unsaved: false });
+    } catch (err) {
+      child.kill('SIGKILL');
+      rmSync(temporary, { force: true });
+      throw err;
+    }
+  }
+
+  private async restore(task: string, live: Live): Promise<void> {
+    const file = this.home(task);
+    if (!existsSync(file)) return;
+    const child = live.backend.spawn(live.id, ['sh', '-c', 'exec tar -xz -C /home/agent'], 'agent');
+    child.stdout.resume();
+    child.stderr.resume();
+    const ended = new Promise<number>((resolve, reject) => {
+      child.on('error', reject);
+      child.on('close', (code) => resolve(code ?? -1));
+    });
+    ended.catch(() => {});
+    await pipeline(createReadStream(file), child.stdin);
+    if ((await ended) !== 0) throw new GuestError('SANDBOX_HOME_NOT_RESTORED', task);
+  }
+
+  /** Saves the live cell's home, which the services then scan for real credentials. */
+  async checkpoint(task: string): Promise<void> {
+    const live = this.live.get(task);
+    if (!live?.running) throw new GuestError('CELL_NOT_RUNNING');
+    await this.save(task, live);
+  }
+
+  /** Deletes the homes of tasks that no longer exist. */
+  prune(exists: (task: string) => boolean): void {
+    let names: string[] = [];
+    try {
+      names = readdirSync(this.opts.paths.homes);
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      const task = name.split('.')[0]!;
+      if (!exists(task) && !this.live.has(task))
+        rmSync(join(this.opts.paths.homes, name), { force: true });
+    }
+  }
+
+  // ── files every sandbox gets ─────────────────────────────
+
+  private skillsDir(agent: string): string {
+    if (!NAME.test(agent)) throw new GuestError('BAD_AGENT');
+    return join(this.opts.paths.root, 'skills', agent);
+  }
+
+  setSkills(agent: string, files: unknown): { agent: string; files: number } {
+    const target = this.skillsDir(agent);
+    const entries = Object.entries((files ?? {}) as Record<string, unknown>);
+    if (entries.length > 2000) throw new GuestError('BAD_SKILLS');
+    let total = 0;
+    const decoded = entries.map(([path, data]): [string, Buffer] => {
+      if (!SKILL_PATH.test(path) || path.split('/').some((p) => !p || p === '..' || p === '.'))
+        throw new GuestError('BAD_SKILL_PATH');
+      const content = Buffer.from(String(data), 'base64');
+      total += content.length;
+      if (total > SKILLS_MAX) throw new GuestError('SKILLS_TOO_LARGE');
+      return [path, content];
+    });
+    rmSync(target, { recursive: true, force: true });
+    for (const [path, content] of decoded) {
+      mkdirSync(dirname(join(target, path)), { recursive: true });
+      writeFileSync(join(target, path), content, { mode: 0o644 });
+    }
+    return { agent, files: decoded.length };
+  }
+
+  purgeAgent(agent: string): { home: boolean; skills: boolean; policy: string[] } {
+    const dir = this.skillsDir(agent);
+    const skills = existsSync(dir);
+    rmSync(dir, { recursive: true, force: true });
+    return { home: false, skills, policy: [] };
+  }
+
+  private pack(agent: string): ChildProcessWithoutNullStreams {
+    const stage = mkdtempSync(join(tmpdir(), 'anchi-stage-'));
+    try {
+      const anchi = join(stage, 'opt/anchi');
+      const certs = join(stage, 'etc/ssl/certs');
+      mkdirSync(anchi, { recursive: true });
+      mkdirSync(certs, { recursive: true });
+      for (const name of ['runner.mjs', 'mcp.mjs', 'relay.mjs']) {
+        const source = join(this.runnerDir, name);
+        if (!existsSync(source))
+          throw new GuestError(
+            'SANDBOX_RUNNER_NOT_BUILT',
+            'pnpm --filter @anchi/cell-runner bundle',
+          );
+        copyFileSync(source, join(anchi, name));
+      }
+      const skills = this.skillsDir(agent);
+      if (existsSync(skills)) cpSync(skills, join(stage, 'opt/anchi-skills'), { recursive: true });
+      copyFileSync(this.opts.paths.caBundle, join(certs, 'ca-certificates.crt'));
+      const child = spawn('tar', ['--no-xattrs', '-c', '-f', '-', '-C', stage, 'opt', 'etc'], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: { ...process.env, COPYFILE_DISABLE: '1' },
+      });
+      child.on('close', () => rmSync(stage, { recursive: true, force: true }));
+      return child;
+    } catch (err) {
+      rmSync(stage, { recursive: true, force: true });
+      throw err;
+    }
+  }
+
+  // ── audit ────────────────────────────────────────────────
+
+  /** The task's rows of the proxy's audit log, as `anchi-cell audit` answers. */
+  audit(task: string): { rows: unknown[]; total: number; truncated: boolean } {
+    if (!NAME.test(task)) throw new GuestError('BAD_TASK');
+    const rows: unknown[] = [];
+    for (const file of [`${this.opts.paths.audit}.1`, this.opts.paths.audit]) {
+      let text: string;
+      try {
+        text = readFileSync(file, 'utf8');
+      } catch {
+        continue;
+      }
+      for (const line of text.split('\n')) {
+        if (!line.includes(task)) continue;
+        try {
+          const row = JSON.parse(line) as { task?: unknown };
+          if (row.task === task) rows.push(row);
+        } catch {
+          // A line cut by the rotation.
+        }
+      }
+    }
+    return {
+      rows: rows.slice(-AUDIT_MAX_ROWS),
+      total: rows.length,
+      truncated: rows.length > AUDIT_MAX_ROWS,
+    };
+  }
+}
+
+type Connector = (typeof PROXY_CONNECTORS)[number];
+
+/** Registers sandboxes with the services over their control socket. */
+export function hostRegistrar(client: Pick<ControlClient, 'call'>): SandboxRegistrar {
+  return {
+    register: (cell) =>
+      client.call({
+        op: 'sandbox.register',
+        task: cell.task,
+        agent: cell.agent,
+        runtime: cell.runtime === 'codex' ? 'codex' : 'claude',
+        connectors: cell.connectors as Connector[],
+        ask: cell.ask as Connector[],
+        high_risk_disabled: cell.highRiskDisabled ?? [],
+        egress: cell.egress ?? null,
+      }) as ReturnType<SandboxRegistrar['register']>,
+    unregister: async (task) => void (await client.call({ op: 'sandbox.unregister', task })),
+  };
+}

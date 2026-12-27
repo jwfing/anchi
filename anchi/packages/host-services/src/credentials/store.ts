@@ -45,6 +45,8 @@ export interface RuntimeStatus {
   configured: boolean;
   kind: string | null;
   expires_at: number | null;
+  /** Codex: the ChatGPT account, an identifier. */
+  account_id?: string;
 }
 
 export interface ConnectorStatus {
@@ -240,6 +242,7 @@ export class CredentialStore {
       configured: true,
       kind: runtime === 'claude' ? String(value.kind) : 'chatgpt',
       expires_at: typeof value.expires_at === 'number' ? value.expires_at : null,
+      ...(runtime === 'codex' ? { account_id: String(value.account_id) } : {}),
     };
   }
 
@@ -272,6 +275,20 @@ export class CredentialStore {
     return runtime === 'claude'
       ? { token: String(value.token), kind: value.kind }
       : { token: String(value.access_token), account_id: value.account_id };
+  }
+
+  /** Every secret value in the vault by label, for the scan; never leaves this process. */
+  secrets(): Record<string, string> {
+    if (!this.vault.unlocked) throw new ControlError('VAULT_LOCKED');
+    const out: Record<string, string> = {};
+    const fields = ['token', 'access_token', 'secret_access_key', 'session_token'];
+    for (const [name, file] of Object.entries({ ...EGRESS_CONNECTORS, ...RUNTIME_FILES })) {
+      if (!this.vault.exists(file)) continue;
+      const value = this.vault.read(file);
+      for (const field of fields)
+        if (typeof value[field] === 'string') out[`${name} ${field}`] = value[field];
+    }
+    return out;
   }
 
   /** Credential the proxy injects for one connector; secrets only, no labels. */

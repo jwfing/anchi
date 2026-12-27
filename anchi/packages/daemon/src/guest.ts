@@ -44,6 +44,8 @@ export interface ScanResult {
 export interface GuestTransport {
   /** Runs a guest-root command to completion. */
   exec(args: string[], stdin?: string, timeoutMs?: number): Promise<ExecResult>;
+  /** How long a cell may take to be ready, when that is not the default. */
+  readonly startTimeoutMs?: number;
   /** Starts a long-running guest-root command whose stdio the caller owns. */
   spawn(args: string[]): ChildProcessWithoutNullStreams;
 }

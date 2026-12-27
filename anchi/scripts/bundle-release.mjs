@@ -53,6 +53,7 @@ for (const [name, entry] of [
   ['runner', 'main'],
   ['forward', 'forward-main'],
   ['mcp', 'mcp-main'],
+  ['relay', 'relay-main'],
 ]) {
   await bundle({
     ...common,

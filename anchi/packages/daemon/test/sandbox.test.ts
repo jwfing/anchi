@@ -1,20 +1,38 @@
 import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { CellSession } from '../src/cell.ts';
+import { Guest, type GuestTransport } from '../src/guest.ts';
+import { hostExec, hostPaths } from '../src/host-placement.ts';
 import {
   codexPlaceholder,
   type SandboxBackend,
   type SandboxCell,
   sandboxEnvironment,
-  Sandboxes,
   SbxBackend,
 } from '../src/sandbox.ts';
+import { SandboxCells, sandboxSettings } from '../src/sandbox-cells.ts';
+import { InstaboxBackend } from '../src/sandbox-instabox.ts';
+import { downloadParts, sandboxTools, ToolCache } from '../src/sandbox-tools.ts';
 
 const RELAY = fileURLToPath(new URL('../../cell-runner/src/relay-main.ts', import.meta.url));
+const RUNNER = fileURLToPath(new URL('./fixtures/fake-runner.mjs', import.meta.url));
 const TSX = fileURLToPath(new URL('../../../node_modules/.bin/tsx', import.meta.url));
 const cell: SandboxCell = {
   task: 'dev',
@@ -24,92 +42,291 @@ const cell: SandboxCell = {
   ask: [],
 };
 
-/** Runs the "sandbox" as local processes: the real relay, and a runner that waits. */
+/** Runs a "sandbox" as local processes in a directory: the real relay, and the fake runner. */
 class LocalBackend implements SandboxBackend {
   readonly name = 'local';
-  calls: string[] = [];
-  boxes = new Set<string>();
+  readonly arch = 'X64';
+  readonly localTools = false;
   failCreate = false;
-  constructor(private readonly dir: string) {}
+  failDestroy = false;
+  constructor(
+    private readonly dir: string,
+    readonly calls: string[],
+  ) {}
+  home(id: string) {
+    return join(this.dir, id, 'home');
+  }
   async check() {}
   async create(id: string) {
     this.calls.push('create');
-    if (this.failCreate) throw new Error('SANDBOX_CREATE_FAILED');
-    this.boxes.add(id);
+    if (this.failCreate) throw new Error('no room');
+    mkdirSync(this.home(id), { recursive: true });
   }
-  spawn(_id: string, args: string[]) {
+  spawn(id: string, args: string[]) {
     const line = args.join(' ');
-    if (line.includes('relay.mjs')) return spawn(TSX, [RELAY, this.dir]);
+    if (line.includes('relay.mjs')) return spawn(TSX, [RELAY, join(this.dir, id, 'run')]);
     if (line.includes('runner.mjs')) {
       this.calls.push('runner');
-      return spawn('cat');
+      return spawn(process.execPath, [RUNNER], { env: { ...process.env, FAKE_MODE: 'ok' } });
     }
-    return spawn('sh', ['-c', 'cat >/dev/null']);
+    if (line.includes('sha256sum')) return spawn('sh', ['-c', 'cat >/dev/null']);
+    if (line.includes('tar -cz')) this.calls.push('save');
+    if (line.includes('tar -xz')) this.calls.push('restore');
+    const own = args.map((a) => a.replaceAll('/home/agent', this.home(id)));
+    return spawn(own[0]!, own.slice(1));
   }
   async destroy(id: string) {
     this.calls.push('destroy');
-    this.boxes.delete(id);
-  }
-  async list() {
-    return [...this.boxes];
+    if (this.failDestroy) throw new Error('busy');
+    void id;
   }
 }
 
-describe('sandboxes', () => {
+describe('cells in sandboxes', () => {
   let proxy: Server;
   let dir: string;
-  let backend: LocalBackend;
   let calls: string[];
-  let sandboxes: Sandboxes;
+  let backend: LocalBackend;
+  let guest: Guest;
+  let cells: SandboxCells;
+  const paths = () => hostPaths({ root: dir } as Parameters<typeof hostPaths>[0]);
 
-  beforeEach(async () => {
-    dir = mkdtempSync(join(process.platform === 'darwin' ? '/tmp' : tmpdir(), 'asx-'));
-    proxy = createServer((s) => s.on('error', () => {}).pipe(s));
-    const socket = join(dir, 'host.sock');
-    await new Promise<void>((resolve) => proxy.listen(socket, resolve));
-    backend = new LocalBackend(join(dir, 'run'));
-    calls = backend.calls;
-    sandboxes = new Sandboxes(
-      backend,
-      {
+  const make = () =>
+    new SandboxCells({
+      paths: paths(),
+      settings: { default: 'sbx', agents: {} },
+      runnerDir: join(dir, 'runner'),
+      backends: { sbx: backend },
+      registrar: {
         register: async () => {
           calls.push('register');
-          return { socket, identifiers: { claude_kind: 'oauth' } };
+          return { socket: join(dir, 'host.sock'), identifiers: { claude_kind: 'oauth' } };
         },
         unregister: async () => void calls.push('unregister'),
       },
-      () => spawn('true'),
+    });
+  const start = (changes: Record<string, unknown> = {}) =>
+    guest.startCell({
+      ...cell,
+      image: 'codex',
+      hash: 'base',
+      sandbox: 'cell',
+      ...changes,
+    } as Parameters<Guest['startCell']>[0]);
+  const boxes = () => readdirSync(join(dir, 'boxes'));
+
+  beforeEach(async () => {
+    dir = realpathSync(
+      mkdtempSync(join(process.platform === 'darwin' ? '/tmp' : tmpdir(), 'asx-')),
     );
+    for (const name of ['host', 'runner', 'boxes']) mkdirSync(join(dir, name));
+    for (const name of ['runner', 'mcp', 'relay'])
+      writeFileSync(join(dir, `runner/${name}.mjs`), '');
+    writeFileSync(paths().caBundle, 'ca');
+    proxy = createServer((s) => s.on('error', () => {}).pipe(s));
+    await new Promise<void>((resolve) => proxy.listen(join(dir, 'host.sock'), resolve));
+    calls = [];
+    backend = new LocalBackend(join(dir, 'boxes'), calls);
+    cells = make();
+    guest = new Guest({
+      spawn: (args) => cells.start(args.slice(2)),
+      exec: (args, stdin = '') =>
+        hostExec(
+          args,
+          stdin,
+          async (r) => {
+            calls.push(r.op);
+            return { clean: true, findings: [], files: 1 };
+          },
+          cells,
+        ),
+    } satisfies GuestTransport);
   });
   afterEach(() => proxy.close());
 
-  it('starts a runner behind its relay, and ends access before removing the sandbox', async () => {
-    const running = await sandboxes.start(cell);
+  it('runs a turn, and at the end cuts access, saves the home and removes the sandbox', async () => {
+    const session = new CellSession('dev', start());
+    await session.ready;
     expect(calls).toEqual(['register', 'create', 'runner']);
-    expect(existsSync(join(dir, 'run/proxy.sock'))).toBe(true);
-    await Promise.all([running.stop(), running.stop()]);
-    expect(calls.slice(3)).toEqual(['unregister', 'destroy']);
-    await expect.poll(() => existsSync(join(dir, 'run/proxy.sock'))).toBe(false);
+    const socket = join(dir, 'boxes', boxes()[0]!, 'run/proxy.sock');
+    expect(existsSync(socket)).toBe(true);
+    const events = [];
+    for await (const e of session.run({ turn: 't1', input: 'hi', options: {} as never }))
+      events.push(e);
+    expect(events.length).toBeGreaterThan(0);
+    session.close();
+    await session.exited();
+    expect(calls.slice(3)).toEqual(['unregister', 'save', 'destroy']);
+    expect(existsSync(socket)).toBe(false);
+    expect(await guest.listCells()).toEqual([]);
+    expect(statSync(join(dir, 'host/homes/dev.tgz')).mode & 0o777).toBe(0o600);
   });
 
-  it('removes the sandbox when its runner ends by itself', async () => {
-    const { child } = await sandboxes.start(cell);
-    child.stdin.end();
-    await expect.poll(() => calls.slice(3)).toEqual(['unregister', 'destroy']);
+  it('gives a task its own home back, and no other task', async () => {
+    const first = new CellSession('dev', start());
+    await first.ready;
+    writeFileSync(join(backend.home(boxes()[0]!), 'work/notes'), 'kept');
+    mkdirSync(join(backend.home(boxes()[0]!), 'work/node_modules'));
+    first.close();
+    // The next turn may come while the old sandbox is still saving.
+    const again = new CellSession('dev', start());
+    await again.ready;
+    const second = boxes().find((b) => existsSync(join(backend.home(b), 'work/notes')) && b)!;
+    expect(boxes()).toHaveLength(2);
+    expect(second).toBeDefined();
+    const other = new CellSession('other', start({ task: 'other' }));
+    await other.ready;
+    const fresh = boxes().find((b) => b.startsWith('other'))!;
+    expect(existsSync(join(backend.home(fresh), 'work/notes'))).toBe(false);
+    const restored = boxes().filter((b) => existsSync(join(backend.home(b), 'work/notes')));
+    expect(restored).toHaveLength(2);
+    expect(
+      restored.filter((b) => existsSync(join(backend.home(b), 'work/node_modules'))),
+    ).toHaveLength(1);
+    again.close();
+    other.close();
+    await Promise.all([again.exited(), other.exited()]);
+    cells.prune((task) => task === 'dev');
+    expect(readdirSync(join(dir, 'host/homes'))).toEqual(['dev.tgz']);
   });
 
-  it('leaves no registration or sandbox behind when a step fails', async () => {
+  it('scans the saved home, and does not save it twice', async () => {
+    const session = new CellSession('dev', start());
+    await session.ready;
+    expect((await guest.scan('dev')).clean).toBe(true);
+    session.close();
+    await session.exited();
+    expect(calls.slice(3)).toEqual(['save', 'sandbox.scan', 'unregister', 'destroy']);
+    await expect(guest.scan('dev')).rejects.toThrow('CELL_NOT_RUNNING');
+  });
+
+  it('leaves nothing behind when a step fails, and saves no empty home', async () => {
     backend.failCreate = true;
-    await expect(sandboxes.start(cell)).rejects.toThrow('SANDBOX_CREATE_FAILED');
+    const session = new CellSession('dev', start());
+    await expect(session.ready).rejects.toThrow('SANDBOX_START_FAILED:no room');
     expect(calls).toEqual(['register', 'create', 'unregister', 'destroy']);
-    await expect(sandboxes.start({ ...cell, task: '../x' })).rejects.toThrow('BAD_TASK');
+    expect(readFileSync(join(dir, 'host/sandboxes.json'), 'utf8')).toBe('{}');
   });
 
-  it('removes what a crashed daemon left, but not what is in use', async () => {
-    backend.boxes = new Set(['old', 'live']);
-    expect(await sandboxes.reap(['live'])).toEqual(['old']);
-    expect(await backend.list()).toEqual(['live']);
+  it('refuses what a sandbox cannot give an agent', async () => {
+    for (const [changes, code] of [
+      [{ connectors: ['slack'] }, 'SANDBOX_CONNECTOR_UNSUPPORTED:slack'],
+      [{ runtime: 'hermes' }, 'SANDBOX_RUNTIME_UNSUPPORTED'],
+      [{ hash: '0123456789abcdef' }, 'SANDBOX_IMAGE_UNSUPPORTED'],
+      [{ sandbox: 'codex-workspace-write' }, 'SANDBOX_MODE_UNSUPPORTED'],
+    ] as const)
+      await expect(new CellSession('dev', start(changes)).ready).rejects.toThrow(code);
+    expect(calls).toEqual([]);
   });
+
+  it('after a crash saves the home and removes the sandboxes it had written down', async () => {
+    const session = new CellSession('dev', start());
+    await session.ready;
+    writeFileSync(join(backend.home(boxes()[0]!), 'work/wip'), 'unsaved');
+    calls.length = 0;
+    cells = make();
+    expect(await guest.reap()).toEqual(['dev']);
+    const again = new CellSession('dev', start());
+    await again.ready;
+    expect(calls.slice(0, 3)).toEqual(['save', 'destroy', 'register']);
+    const box = boxes().find(
+      (b) => b !== undefined && existsSync(join(backend.home(b), 'work/wip')),
+    );
+    expect(box).toBeDefined();
+    again.close();
+    session.close();
+    await Promise.all([again.exited(), session.exited()]);
+  });
+
+  it('remembers a sandbox it could not remove', async () => {
+    const session = new CellSession('dev', start());
+    await session.ready;
+    backend.failDestroy = true;
+    session.close();
+    await session.exited();
+    // Continuing the task meanwhile does not hide the old sandbox.
+    const again = new CellSession('dev', start());
+    await again.ready;
+    const records = () =>
+      Object.values(JSON.parse(readFileSync(join(dir, 'host/sandboxes.json'), 'utf8')) as object);
+    expect(records()).toEqual([
+      { task: 'dev', backend: 'sbx', unsaved: false },
+      { task: 'dev', backend: 'sbx', unsaved: true },
+    ]);
+    backend.failDestroy = false;
+    again.close();
+    await again.exited();
+    calls.length = 0;
+    await guest.reap();
+    await expect.poll(records).toEqual([]);
+    // Its home was saved when it ended; saving it now would undo the later turn.
+    expect(calls).toEqual(['destroy']);
+  });
+
+  it('after a crash while a sandbox was starting keeps the home saved before', async () => {
+    mkdirSync(join(dir, 'host/homes'));
+    writeFileSync(join(dir, 'host/homes/dev.tgz'), 'earlier work');
+    backend.create = () => new Promise(() => {});
+    start();
+    await expect.poll(() => existsSync(join(dir, 'host/sandboxes.json'))).toBe(true);
+    calls.length = 0;
+    cells = make();
+    expect(await guest.reap()).toEqual(['dev']);
+    await expect.poll(() => calls).toEqual(['destroy']);
+    expect(readFileSync(join(dir, 'host/homes/dev.tgz'), 'utf8')).toBe('earlier work');
+  });
+
+  it('keeps runtime logins in the vault only while sandboxes are on', async () => {
+    const sent: unknown[] = [];
+    const run = (args: string[], stdin: string, on: boolean) =>
+      hostExec(
+        ['/usr/bin/python3', ...args],
+        stdin,
+        async (r) => {
+          sent.push(r);
+          return { claude: { configured: true }, codex: { configured: true, account_id: 'a' } };
+        },
+        on ? cells : undefined,
+      );
+    const login = JSON.stringify({ token: 'tok', expires_at: 9 });
+    expect((await run(['/x/claude_admin.py', 'import-token'], login, false)).code).toBe(1);
+    expect(sent).toEqual([]);
+    expect((await run(['/x/claude_admin.py', 'import-token'], login, true)).code).toBe(0);
+    expect(sent).toEqual([{ op: 'runtimes.importClaude', value: 'tok', expires_at: 9 }]);
+    const status = await run(['/x/codex_admin.py', 'status'], '', true);
+    expect(JSON.parse(status.stdout)).toEqual({ configured: true, account_id: 'a' });
+  });
+
+  it('keeps skills to their own directory', async () => {
+    await guest.setSkills('dev-agent', {
+      'skills/a/SKILL.md': Buffer.from('x').toString('base64'),
+    });
+    expect(existsSync(join(dir, 'host/skills/dev-agent/skills/a/SKILL.md'))).toBe(true);
+    for (const path of ['../x', 'skills/a/../../../x', 'skills/a//x', '/etc/x'])
+      await expect(guest.setSkills('dev-agent', { [path]: '' })).rejects.toThrow('BAD_SKILL_PATH');
+  });
+});
+
+it('reads the sandboxes setting, and refuses one it does not know', () => {
+  expect(sandboxSettings(undefined)).toBeUndefined();
+  expect(sandboxSettings('sbx')).toEqual({ default: 'sbx', agents: {} });
+  expect(sandboxSettings({ default: 'sbx', agents: { review: 'instabox' } })).toEqual({
+    default: 'sbx',
+    agents: { review: 'instabox' },
+  });
+  for (const bad of ['docker', { agents: {} }, { default: 'sbx', agents: { a: 'x' } }])
+    expect(() => sandboxSettings(bad)).toThrow('sandboxes must be');
+});
+
+it('pins every tool, and keeps no archive with another checksum', async () => {
+  for (const runtime of ['claude-code', 'codex'] as const)
+    for (const arch of ['ARM64', 'X64'] as const)
+      expect(sandboxTools(runtime, arch)).toHaveLength(2);
+  const dir = mkdtempSync(join(tmpdir(), 'anchi-tools-'));
+  const tools = sandboxTools('codex', 'X64');
+  const cache = new ToolCache(dir, async () => Buffer.from('other'));
+  await expect(cache.ensure(tools)).rejects.toThrow('SANDBOX_TOOL_CHECKSUM');
+  expect(readdirSync(dir)).toEqual([]);
 });
 
 it('gives the runner placeholders only', () => {
@@ -143,24 +360,18 @@ describe('the sbx backend', () => {
     await new SbxBackend(fake('echo false').bin).check();
     // The setting is off but sbx's daemon has not restarted: the sandbox itself shows it.
     const stale = new SbxBackend(fake('case "$*" in *SSH_AUTH_SOCK*) exit 1;; esac').bin);
-    await expect(stale.create('t')).rejects.toThrow('SBX_SSH_AGENT_FORWARDING');
+    await expect(stale.create('t', [])).rejects.toThrow('SBX_SSH_AGENT_FORWARDING');
     await expect(new SbxBackend('/nonexistent/sbx').check()).rejects.toThrow('SBX_UNAVAILABLE');
   });
 
   it('creates a sandbox with nothing shared and no network', async () => {
     const { bin, log } = fake('exit 0');
-    await new SbxBackend(bin).create('dev');
+    await new SbxBackend(bin).create('dev', []);
     expect(log()[0]).toContain('create --name anchi-task-dev');
     for (const flag of ['--deny-network **', '--skills off', '--static-mcp none'])
       expect(log()[0]).toContain(flag);
     // No path after the agent: no directory of this computer is mounted.
     expect(log()[0]!.endsWith(' shell')).toBe(true);
-  });
-
-  it('lists only sandboxes it made', async () => {
-    const rows = ['anchi-task-dev', 'anchi-mine', 'claude-work', 'anchi-task-../x'];
-    const { bin } = fake(`echo '${JSON.stringify(rows.map((name) => ({ name })))}'`);
-    expect(await new SbxBackend(bin).list()).toEqual(['dev']);
   });
 
   it('reports a sandbox that could not be removed', async () => {
@@ -169,5 +380,82 @@ describe('the sbx backend', () => {
     );
     await expect(new SbxBackend(bin).destroy('dev')).rejects.toThrow('SANDBOX_REMOVE_FAILED');
     await new SbxBackend(bin).destroy('gone');
+  });
+});
+
+it('downloads in ranges, goes on where a part broke off, and copes without ranges', async () => {
+  const file = randomBytes(9 * 1024 * 1024 + 5);
+  let ranges = true;
+  let broken = 0;
+  const asked: number[] = [];
+  const server = createHttpServer((req, res) => {
+    const m = ranges ? /^bytes=(\d+)-(\d+)$/.exec(req.headers.range ?? '') : null;
+    if (!m) return void res.end(file);
+    const [from, to] = [Number(m[1]), Number(m[2])];
+    asked.push(from);
+    res.writeHead(206, { 'content-range': `bytes ${from}-${to}/${file.length}` });
+    if (from === 4 * 1024 * 1024 && !broken++)
+      return void res.write(file.subarray(from, from + 1_000_000), () =>
+        setTimeout(() => res.destroy(), 100),
+      );
+    res.end(file.subarray(from, to + 1));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/`;
+  try {
+    expect((await downloadParts(url, 1e8, 'T')).equals(file)).toBe(true);
+    // The probe, three parts, and the rest of the broken one.
+    expect(asked).toHaveLength(5);
+    expect(asked.at(-1)! % (4 * 1024 * 1024)).toBeGreaterThan(0);
+    await expect(downloadParts(url, 1000, 'T')).rejects.toThrow('too large');
+    ranges = false;
+    expect((await downloadParts(url, 1e8, 'T')).equals(file)).toBe(true);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+describe('the instabox backend', () => {
+  function fake(token: object) {
+    const dir = mkdtempSync(join(tmpdir(), 'anchi-ibx-'));
+    const script = (name: string, body: string) => {
+      writeFileSync(join(dir, name), `#!/bin/sh\necho "${name} $*" >> '${dir}/log'\n${body}\n`);
+      chmodSync(join(dir, name), 0o755);
+      return join(dir, name);
+    };
+    const bin = script(
+      'instabox',
+      `case "$1" in ssh-token) echo '${JSON.stringify(token)}';; rm) exit 4;; esac`,
+    );
+    const backend = new InstaboxBackend(join(dir, 'conf'), bin, script('ssh', 'cat >/dev/null'));
+    return { dir, backend, log: () => readFileSync(join(dir, 'log'), 'utf8') };
+  }
+  const access = { token: 'tok_0123456789', host: 'ssh.example.com', port: 22 };
+
+  it('keeps the SSH token out of process arguments and gives the box no secrets', async () => {
+    const { dir, backend, log } = fake(access);
+    await backend.create('dev', []);
+    expect(log()).toContain('--secrets none --no-vault');
+    expect(log()).toContain('--delete-after 24h');
+    expect(log()).not.toContain(access.token);
+    const file = join(dir, 'conf/anchi-task-dev.conf');
+    expect(readFileSync(file, 'utf8')).toContain(`User ${access.token}`);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    await backend.destroy('dev');
+    expect(existsSync(file)).toBe(false);
+  });
+
+  it('quotes what it runs in the container', async () => {
+    const { backend, log } = fake(access);
+    const child = backend.spawn('dev', ['echo', "a'b; id"], 'agent');
+    child.stdin.end();
+    await new Promise((resolve) => child.on('close', resolve));
+    expect(log()).toContain(`docker exec -i -u agent anchi-cell 'echo' 'a'\\''b; id'`);
+  });
+
+  it('refuses SSH access that would add configuration', async () => {
+    const { backend } = fake({ ...access, host: 'x\nProxyCommand id' });
+    await expect(backend.create('dev', [])).rejects.toThrow('SANDBOX_CREATE_FAILED');
   });
 });

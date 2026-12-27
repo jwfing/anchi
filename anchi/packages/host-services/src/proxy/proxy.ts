@@ -235,6 +235,10 @@ export class HostProxy {
       throw new ControlError('BAD_APPROVALS');
     // Its own runtime's credential only, and only while there is one.
     const identifiers = this.deps.credentials.runtimeIdentifiers(spec.runtime);
+    if ((spec.connectors as string[]).includes('aws')) {
+      const { region } = this.deps.credentials.egressCredential('aws');
+      if (typeof region === 'string') identifiers.aws_region = region;
+    }
     const grants = new Set<string>([...spec.connectors, spec.runtime]);
     const path = join(dir, `${randomBytes(6).toString('hex')}.sock`);
     const principal: Principal = {
@@ -1041,6 +1045,8 @@ export class HostProxy {
   private alertCredential(principal: Principal, entry: Record<string, unknown>): void {
     const host = String(entry.host);
     if (
+      // Pulling a public image carries a token the registry just gave the client.
+      (principal.sandbox && host === 'registry-1.docker.io') ||
       principal.credentialAlerts.has(host) ||
       principal.credentialAlerts.size >= CREDENTIAL_ALERTS_MAX
     )

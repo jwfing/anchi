@@ -218,11 +218,17 @@ confirmation and can undo. The trust zones differ from a remote server's:
   the user excludes from the sandbox, an unsandboxed retry or a Codex escalation runs the same way;
   Anchi's settings disable Claude Code's retry and `anchi host status` reports exclusions.
 
-The services process can also give a task's sandbox an identity of its own (not used by the daemon
-yet, [plan](docs/architecture/REMOTE_SANDBOX_PLAN.md)): a Unix socket per task in the 0700 state
-directory, reached only by the daemon's relay for that sandbox. The socket decides which task,
-connectors, approvals and runtime login apply. Everything a sandbox sends is terminated and
-decided, as in a cell. A credential is never added to a request without TLS.
+With [task sandboxes](docs/HOST_PLACEMENT.md#agents-in-task-sandboxes) on, the services process
+gives each task's sandbox an identity of its own: a Unix socket in the 0700 state directory,
+reached only by the daemon's relay for that sandbox. The socket decides which task, connectors,
+approvals and runtime login apply. Everything a sandbox sends is terminated and decided, as in a
+cell. The boundary is the sandbox's: an `sbx` microVM whose network is denied, or a container
+without network or capabilities on an instabox VM. An agent that escapes that container reaches a
+VM with a network, but none of the user's credentials; the VM's SSH token is in a 0600 file on the
+user's computer. In an `sbx` sandbox the agent is root, and can ask `sbx`'s own proxy, which
+refuses it. A task's saved home is the agent's own data: it is scanned by the services for real
+credentials when the cell closes, never unpacked on the computer, and given back to that task only.
+A credential is never added to a request without TLS.
 
 Credential isolation holds for what passes the proxy: a sandboxed command sees placeholders and
 never a stored credential. It does not hold for content, and not for a tool the runtime runs

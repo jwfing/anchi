@@ -1,8 +1,10 @@
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ControlServer } from './control/server.ts';
 import { type HostServicesPaths, hostServicesPaths } from './paths.ts';
 import { ControlError, type ControlRequest } from './control/protocol.ts';
+import { scanArchive } from './credentials/scan.ts';
 import { CredentialStore } from './credentials/store.ts';
 import { Approvals } from './proxy/approvals.ts';
 import { Audit } from './proxy/audit.ts';
@@ -80,6 +82,15 @@ export class HostServices {
           this.proxy.unregisterSandbox(
             (r as Extract<ControlRequest, { op: 'sandbox.unregister' }>).task,
           ),
+        'sandbox.scan': async (r) => {
+          const { task } = r as Extract<ControlRequest, { op: 'sandbox.scan' }>;
+          const secrets = this.guarded(() => this.credentials.secrets());
+          try {
+            return await scanArchive(join(this.paths.homes, `${task}.tgz`), secrets);
+          } catch {
+            throw new ControlError('HOME_UNREADABLE');
+          }
+        },
         'runtimes.status': () =>
           this.guarded(() => ({
             claude: this.credentials.runtimeStatus('claude'),

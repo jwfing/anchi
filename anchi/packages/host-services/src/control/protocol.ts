@@ -62,6 +62,7 @@ export const requestSchema = z.discriminatedUnion('op', [
   registerSchema,
   registerSandboxSchema,
   z.strictObject({ op: z.literal('sandbox.unregister'), token, task: z.string().regex(NAME) }),
+  z.strictObject({ op: z.literal('sandbox.scan'), token, task: z.string().regex(NAME) }),
   z.strictObject({ op: z.literal('runtimes.status'), token }),
   z.strictObject({
     op: z.literal('runtimes.importClaude'),
