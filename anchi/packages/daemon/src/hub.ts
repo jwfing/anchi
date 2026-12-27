@@ -1098,6 +1098,11 @@ export class Hub extends EventEmitter<HubEvents> {
     for (const resolve of this.roomWaiters.splice(0)) resolve();
   }
 
+  /** Closes a task's cell now instead of at the idle timeout; one in a turn is left alone. */
+  releaseCell(taskId: string): void {
+    if (this.cells.get(taskId)?.idle) void this.closeCell(taskId, 'its workflow ended');
+  }
+
   /**
    * Closes a task's cell. A live cell is scanned for real credential values first (the
    * credential invariant, checked on every cell rather than on request); the result goes to

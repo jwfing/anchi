@@ -89,6 +89,7 @@ function boot() {
     },
     retryTask: (id) => hub.retryTask(id),
     cancelTask: (id) => hub.cancelTask(id),
+    releaseTask: (id) => hub.releaseCell(id),
     wait: (id) => hub.wait(id),
     pullRequest: async () => {
       const next = facts.length > 1 ? facts.shift()! : facts[0]!;
@@ -160,6 +161,23 @@ it('takes a change from development through review to the check, each with its o
     'github',
     { levels: { github: 'comment' }, commentOn: 'a/b#7' },
   ]);
+});
+
+it('closes the cells of a run that ended, and keeps those of one that waits for the user', async () => {
+  const cells = () => (hub as unknown as { cells: Map<string, unknown> }).cells.size;
+  facts = [{ head: HEAD, protected: ['.github/ci.yml'] }];
+  const waiting = await ended(runs.start('ship', { dev: DEV, review: APPROVE }).id);
+  expect([waiting.status, cells()]).toEqual(['needs-you', 2]);
+  facts = [{ head: HEAD }];
+  expect((await ended(runs.resume(waiting.id, 'gate').id)).status).toBe('completed');
+  await vi.waitFor(() => expect(cells()).toBe(0));
+  // Also when its last step was an agent's turn.
+  writeFileSync(
+    join(root, 'workflows/one.yaml'),
+    'start: [{ goto: a }]\nstates: { a: { run: { agent: dev, prompt: hi }, next: [{ done: ok }] } }\n',
+  );
+  expect((await ended(runs.start('one', {}).id)).status).toBe('completed');
+  await vi.waitFor(() => expect(cells()).toBe(0));
 });
 
 it('reviews again when the head moved, and stops at protected files or a missing answer', async () => {

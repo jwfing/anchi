@@ -1,6 +1,6 @@
 # Workflows
 
-A workflow is a fixed order of work for agents: develop, review, revise, check. You write it as a file in `~/.anchi/workflows/<id>.yaml`; the daemon follows it, starts each step in a task (and sandbox) of its own, and goes on after a restart. Agents do the work inside a step. They do not choose the next step or what it may reach.
+A workflow is a fixed order of work for agents: develop, review, revise, check. You write it as a file in `~/.anchi/workflows/<id>.yaml`; the daemon follows it, starts each step in a task (and sandbox) of its own, and goes on after a restart. When a run ends, its sandboxes close at once; while it waits for you, they close after the usual idle time, and a resumed step gets its files back. Agents do the work inside a step. They do not choose the next step or what it may reach.
 
 ```bash
 anchi workflow                                   # the workflows, and what is wrong with a file

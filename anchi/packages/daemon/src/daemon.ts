@@ -815,6 +815,7 @@ export class Daemon {
       },
       retryTask: (id) => this.hub.retryTask(id),
       cancelTask: (id) => this.hub.cancelTask(id),
+      releaseTask: (id) => this.hub.releaseCell(id),
       wait: (id) => this.hub.wait(id),
       pullRequest: async (ref, paths) => {
         if (!(this.vm instanceof HostTransport)) throw new Error('HOST_PLACEMENT_ONLY');

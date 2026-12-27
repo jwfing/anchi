@@ -54,6 +54,8 @@ export interface WorkflowHost {
   sendTask(task: string, text: string, step: TaskStep): TaskRow;
   retryTask(task: string): TaskRow;
   cancelTask(task: string): void;
+  /** Closes the task's cell if no turn runs in it; its files are kept as after any close. */
+  releaseTask(task: string): void;
   wait(task: string): Promise<TaskRow>;
   pullRequest(ref: string, protectedPaths: string[]): Promise<PullRequestCheck>;
   changed(run: WorkflowRun): void;
@@ -365,6 +367,9 @@ export class WorkflowRuns {
     run.awaiting = null;
     this.save(run);
     this.host.log(`workflow ${run.id} (${run.workflow}) ${status}: ${run.reason}`);
+    // One that waits for the user may go on soon: its cells keep the usual idle time.
+    if (status === 'needs-you') return;
+    for (const task of new Set(run.steps.map((s) => s.task))) if (task) this.host.releaseTask(task);
   }
 
   private fail(id: string, err: Error): void {
