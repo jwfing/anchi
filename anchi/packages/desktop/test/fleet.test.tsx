@@ -1,7 +1,7 @@
 import type { AgentSummary, TaskRow } from '@anchi/protocol';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Sidebar, TeamList } from '../src/renderer/App.tsx';
+import { Sidebar, TeamList, type View } from '../src/renderer/App.tsx';
 import { machineCall, message } from '../src/renderer/api.ts';
 import { EMPTY_MODEL, reduceFleet, type Fleet } from '../src/renderer/model.ts';
 import { attention, attentionCount } from '../src/renderer/views/NeedsYou.tsx';
@@ -17,6 +17,7 @@ const agent: AgentSummary = {
   maxTasks: 1,
   file: 'dev.yaml',
 };
+const busy: AgentSummary = { ...agent, status: 'working', running: 1 };
 const task: TaskRow = {
   id: 'same',
   agentId: 'dev',
@@ -80,11 +81,11 @@ describe('all-machine desktop', () => {
     ]);
   });
 
-  it('shows both same-name agents, their machines, and offline state together', () => {
+  it('shows same-name agents apart, and those of an unreachable machine only when asked for', () => {
     const out = renderToStaticMarkup(
       <TeamList
         fleet={{
-          local: { ...EMPTY_MODEL, agents: [agent] },
+          local: { ...EMPTY_MODEL, agents: [busy] },
           'instabox:newuser': { ...EMPTY_MODEL, agents: [agent] },
         }}
         connections={[
@@ -97,11 +98,37 @@ describe('all-machine desktop', () => {
         onBuilder={() => {}}
       />,
     );
-    expect(out).toContain('AGENTS · 2');
+    expect(out).toContain('ACTIVE AGENTS · 1');
     expect(out).toContain('@dev on local');
-    expect(out).toContain('@dev on newuser');
+    expect(out).not.toContain('@dev on newuser');
+    expect(out).toContain('Show all (2)');
     expect(out.match(/aria-current="true"/g)).toHaveLength(1);
-    expect(out).toContain('Offline · last known state');
+  });
+
+  it('lists only agents with work under way, and the one that is open', () => {
+    const list = (model: Partial<Fleet[string]>, view: View = { kind: 'usage' }) =>
+      renderToStaticMarkup(
+        <TeamList
+          fleet={{ local: { ...EMPTY_MODEL, agents: [agent], ...model } }}
+          connections={[{ name: 'local', label: 'local', status: 'connected' }]}
+          selected="local"
+          view={view}
+          onSelect={() => {}}
+          onBuilder={() => {}}
+        />,
+      );
+    const row = '@dev on local';
+    const idle = list({ tasks: { same: task } });
+    expect(idle).not.toContain(row);
+    expect(idle).toContain('ACTIVE AGENTS · 0');
+    expect(idle).toContain('No agent is working.');
+    expect(idle).toContain('Show all (1)');
+    expect(list({ agents: [busy] })).toContain(row);
+    expect(list({ agents: [{ ...agent, queued: 1 }] })).toContain(row);
+    expect(list({ approvals: [{ agent: 'dev' } as never] })).toContain(row);
+    expect(list({ tasks: { same: { ...task, status: 'running' } } })).toContain(row);
+    expect(list({}, { kind: 'agent', agentId: 'dev' })).toContain(row);
+    expect(list({ agents: [] })).toContain('No agents yet.');
   });
 
   it('binds all configuration and task calls to the machine that owns the view', async () => {
@@ -139,8 +166,8 @@ it('discovers a third machine through one connection and deduplicates directly c
   const out = renderToStaticMarkup(
     <TeamList
       fleet={{
-        local: { ...EMPTY_MODEL, agents: [agent, peer(cloud, 'newuser'), peer(dora, 'dora')] },
-        newuser: { ...EMPTY_MODEL, agents: [{ ...agent, node: cloud }, peer(dora, 'dora')] },
+        local: { ...EMPTY_MODEL, agents: [busy, peer(cloud, 'newuser'), peer(dora, 'dora')] },
+        newuser: { ...EMPTY_MODEL, agents: [{ ...busy, node: cloud }, peer(dora, 'dora')] },
       }}
       connections={[
         { name: 'local', label: 'local', status: 'connected' },
@@ -152,7 +179,7 @@ it('discovers a third machine through one connection and deduplicates directly c
       onBuilder={() => {}}
     />,
   );
-  expect(out).toContain('AGENTS · 3');
+  expect(out).toContain('ACTIVE AGENTS · 3');
   expect(out.match(/aria-label="@dev on dora"/g)).toHaveLength(1);
   expect(out.match(/aria-label="@dev on newuser"/g)).toHaveLength(1);
 });
@@ -164,7 +191,7 @@ describe('one sidebar', () => {
     renderToStaticMarkup(
       <Sidebar
         fleet={Object.fromEntries(
-          connections.map((c) => [c.name, { ...EMPTY_MODEL, agents: [agent] }]),
+          connections.map((c) => [c.name, { ...EMPTY_MODEL, agents: [busy] }]),
         )}
         connections={connections}
         selected="local"
@@ -178,7 +205,7 @@ describe('one sidebar', () => {
 
   it('lists the agents of a single machine without a machine heading', () => {
     const out = sidebar([local]);
-    expect(out).toContain('AGENTS · 1');
+    expect(out).toContain('ACTIVE AGENTS · 1');
     expect(out).toContain('aria-label="@dev on local"');
     expect(out).not.toContain('team-host');
     expect(out).not.toContain('Agents on local');
@@ -217,10 +244,12 @@ describe('one sidebar', () => {
         view={{ kind: 'builder' }}
         onSelect={() => {}}
         onBuilder={() => {}}
+        showAll
       />,
     );
     expect(out.match(/class="team-host"/g)).toHaveLength(2);
     expect(out).toContain('Agents on dora');
+    expect(out).toContain('Offline · last known state');
     // A member that is off is offline, reported by the machine that knows it: not an error.
     expect(out).toContain('offline · through local');
     expect(out).not.toContain('dot-error');
@@ -233,7 +262,7 @@ describe('one sidebar', () => {
     expect(out).toContain('dot dot-error');
     expect(out).toContain('>Not connected<');
     expect(out).toContain('This computer · error');
-    expect(out).toContain('Offline · last known state');
+    expect(out).toContain('Agents appear when this machine connects.');
   });
 });
 
