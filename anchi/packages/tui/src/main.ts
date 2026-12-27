@@ -36,6 +36,7 @@ import { Command } from 'commander';
 import { sandboxesLeftText, TerminalRenderer } from './render.ts';
 import { sanitizeJson, sanitizeLine, sanitizeLines } from '@anchi/core';
 import { selfUpdate } from './update.ts';
+import { waitUntilGone } from './stopwait.ts';
 import { autoPublishWarning, suggestedRuntime, runtimeReady } from '@anchi/core';
 import { runTui } from './tui/index.tsx';
 import { loadKeyMap } from './tui/keyconfig.ts';
@@ -1424,6 +1425,17 @@ daemon
     if (!client) return console.log('daemon not running');
     await client.call('daemon.shutdown');
     client.close();
+    // The daemon accepts the request before it has saved sandbox homes and exited.
+    const isUp = async () => {
+      const c = await (server.kind === 'local' ? tryConnect(layout) : connectRemote(server)).catch(
+        () => undefined,
+      );
+      c?.close();
+      return c !== undefined;
+    };
+    if (!(await waitUntilGone(isUp, 60_000))) {
+      fail('daemon was asked to stop but still runs after 60 seconds; see: anchi daemon status');
+    }
     console.log('daemon stopped');
   });
 daemon
