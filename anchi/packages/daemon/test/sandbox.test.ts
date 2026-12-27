@@ -52,6 +52,7 @@ class LocalBackend implements SandboxBackend {
   failCreate = false;
   failDestroy = false;
   failSave = false;
+  slowSave = false;
   gone = false;
   constructor(
     private readonly dir: string,
@@ -74,12 +75,16 @@ class LocalBackend implements SandboxBackend {
       return spawn(process.execPath, [RUNNER], { env: { ...process.env, FAKE_MODE: 'ok' } });
     }
     if (line.includes('sha256sum')) return spawn('sh', ['-c', 'cat >/dev/null']);
-    if (line.includes('tar -cz')) {
+    if (line.includes('-cz')) {
       this.calls.push('save');
+      if (this.slowSave) return spawn('sh', ['-c', 'echo part; exec sleep 60']);
       if (this.failSave) return spawn('sh', ['-c', 'echo part; exit 2']);
     }
     if (line.includes('tar -xz')) this.calls.push('restore');
-    const own = args.map((a) => a.replaceAll('/home/agent', this.home(id)));
+    // macOS's tar has no --sparse.
+    const own = args.map((a) =>
+      a.replaceAll('/home/agent', this.home(id)).replace(' --sparse', ''),
+    );
     return spawn(own[0]!, own.slice(1));
   }
   async destroy(id: string) {
@@ -108,6 +113,7 @@ describe('cells in sandboxes', () => {
       settings: { default: 'sbx', agents: {} },
       runnerDir: join(dir, 'runner'),
       backends: { sbx: backend },
+      saveTimeoutMs: 5000,
       notice: (task, text) => void notices.push(`${task}: ${text}`),
       registrar: {
         register: async () => {
@@ -321,6 +327,17 @@ describe('cells in sandboxes', () => {
     await expect.poll(() => calls.at(-1)).toBe('destroy');
     expect(calls).toEqual(['register', 'create', 'unregister', 'destroy']);
     await expect.poll(() => readFileSync(join(dir, 'host/sandboxes.json'), 'utf8')).toBe('{}');
+  });
+
+  it('gives up a save that does not end, and keeps the sandbox', async () => {
+    const session = new CellSession('dev', start());
+    await session.ready;
+    backend.slowSave = true;
+    session.close();
+    await session.exited();
+    expect(calls.slice(3)).toEqual(['unregister', 'save']);
+    expect(notices.join()).toContain('it took too long');
+    expect(readdirSync(join(dir, 'host/homes'))).toEqual([]);
   });
 
   it('goes on without a sandbox that is gone', async () => {

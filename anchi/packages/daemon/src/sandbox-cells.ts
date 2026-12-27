@@ -68,7 +68,9 @@ export function sandboxSettings(value: unknown): SandboxSettings | undefined {
 
 /** From nothing, a remote sandbox builds its image; the cell's runner answers only after that. */
 export const SANDBOX_START_MS = 15 * 60_000;
-export const HOME_MAX_BYTES = 1024 * 1024 * 1024;
+export /** A home that takes longer is not saved: it can hold far more than its archive's size says. */
+const HOME_SAVE_MS = 10 * 60_000;
+const HOME_MAX_BYTES = 1024 * 1024 * 1024;
 const AUDIT_MAX_ROWS = 2000;
 const SKILLS_MAX = 6 * 1024 * 1024;
 const SKILL_PATH =
@@ -152,6 +154,7 @@ export interface SandboxCellsOptions {
   log?: (line: string) => void;
   /** Tells the user something in the task's transcript. */
   notice?: (task: string, text: string) => void;
+  saveTimeoutMs?: number;
   /** Replaced by tests. */
   backends?: Partial<Record<BackendName, SandboxBackend>>;
   runnerDir?: string;
@@ -447,7 +450,7 @@ export class SandboxCells {
     const excludes = NOT_SAVED.map((path) => `--exclude='${path}'`).join(' ');
     const child = live.backend.spawn(
       live.id,
-      ['sh', '-c', `cd /home/agent && exec tar -cz ${excludes} .`],
+      ['sh', '-c', `cd /home/agent && exec tar --sparse -cz ${excludes} .`],
       'root',
     );
     child.stdin.end();
@@ -465,6 +468,10 @@ export class SandboxCells {
       },
     });
     const temporary = `${file}.${live.id}`;
+    const timer = setTimeout(
+      () => limit.destroy(new Error('it took too long')),
+      this.opts.saveTimeoutMs ?? HOME_SAVE_MS,
+    );
     try {
       await pipeline(child.stdout, limit, createWriteStream(temporary, { mode: 0o600 }));
       // 1: a file changed while it was read.
@@ -475,6 +482,8 @@ export class SandboxCells {
       child.kill('SIGKILL');
       rmSync(temporary, { force: true });
       throw err;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
