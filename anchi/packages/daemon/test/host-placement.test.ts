@@ -70,6 +70,11 @@ describe('host placement: guest commands on the host', () => {
     expect(calls.at(-1)).toEqual({ op: 'register', connectors: ['github'], listen_port: 18180 });
     await run(['anchi-cell', 'approvals', 'decide', '0123456789abcdef', 'deny']);
     expect(calls.at(-1)).toEqual({ op: 'approvals.decide', id: '0123456789abcdef', allow: false });
+    const py = (...args: string[]) => run(['/usr/bin/python3', ...args]);
+    await py('/opt/secure-vm/services/policy_admin.py', 'mode', 'slack', 'ask');
+    expect(calls.at(-1)).toEqual({ op: 'services.setMode', service: 'slack', mode: 'ask' });
+    await py('/opt/secure-vm/services/connector_admin.py', 'slack', 'disconnect');
+    expect(calls.at(-1)).toEqual({ op: 'services.disconnect', service: 'slack' });
     // The services' refusal reaches the daemon as the guest's would: a code, exit 1.
     expect(await run(['anchi-cell', 'verify', 'github'])).toEqual({
       code: 1,

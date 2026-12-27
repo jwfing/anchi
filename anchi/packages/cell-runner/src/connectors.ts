@@ -254,6 +254,20 @@ export const CONNECTOR_TOOLS: ConnectorTool[] = [
   ),
   t(
     'slack',
+    'replies',
+    `Read a Slack thread, its first message included, up to 50 replies. thread_ts is the ts of that first message; slack_history does not list replies.${UNTRUSTED}`,
+    {
+      channel,
+      thread_ts: { type: 'string', pattern: '^[0-9]{1,16}\\.[0-9]{1,8}$' },
+      limit: limit(50),
+      oldest: { type: 'integer', minimum: 0 },
+      cursor: { type: 'string', maxLength: 512 },
+    },
+    false,
+    ['channel', 'thread_ts', 'limit'],
+  ),
+  t(
+    'slack',
     'post',
     `Post a message to a Slack channel, optionally in a thread.${WRITE}`,
     {

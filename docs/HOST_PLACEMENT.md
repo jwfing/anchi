@@ -47,11 +47,11 @@ The daemon starts the services process when it starts (and again if it exits), s
 
 What `anchi host enable` writes, each recorded in `~/.anchi/host/managed.json` so that `anchi host disable` restores it:
 
-| File | Keys | Refused when |
-|---|---|---|
-| `~/.claude/settings.json` | `sandbox.enabled`, `sandbox.allowUnsandboxedCommands: false`, `sandbox.autoAllowBashIfSandboxed`, `sandbox.network.httpProxyPort`, `sandbox.filesystem.denyRead`, and `env.SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO`, `REQUESTS_CA_BUNDLE`, `AWS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS` for the proxy's CA | the file has a `sandbox` block Anchi did not write |
-| `~/.codex/config.toml` | `default_permissions = "anchi"` at the top, and a marked block at the end: `[features.network_proxy]`, `[permissions.anchi]` (`extends = ":workspace"`, the same `deny` paths, network enabled without SOCKS, chained to the upstream proxy with `allow_local_binding` since that upstream is Anchi's proxy on loopback, and a global `"*" = "allow"` domain rule, since Codex's own proxy allows nothing until a rule exists and Anchi's proxy applies the egress list and refuses private addresses) | `default_permissions`, a `permissions.anchi` profile or `network_proxy` is already configured |
-| `~/.anchi/host/bin/claude`, `codex` | Shims that set `HTTPS_PROXY`, the CA variables and the placeholder variables (`GH_TOKEN`, `AWS_ACCESS_KEY_ID`, `LINEAR_API_KEY`, …) and run the real command found later on `PATH` | — |
+| File                                | Keys                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Refused when                                                                                  |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| `~/.claude/settings.json`           | `sandbox.enabled`, `sandbox.allowUnsandboxedCommands: false`, `sandbox.autoAllowBashIfSandboxed`, `sandbox.network.httpProxyPort`, `sandbox.filesystem.denyRead`, and `env.SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO`, `REQUESTS_CA_BUNDLE`, `AWS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS` for the proxy's CA                                                                                                                                                                                         | the file has a `sandbox` block Anchi did not write                                            |
+| `~/.codex/config.toml`              | `default_permissions = "anchi"` at the top, and a marked block at the end: `[features.network_proxy]`, `[permissions.anchi]` (`extends = ":workspace"`, the same `deny` paths, network enabled without SOCKS, chained to the upstream proxy with `allow_local_binding` since that upstream is Anchi's proxy on loopback, and a global `"*" = "allow"` domain rule, since Codex's own proxy allows nothing until a rule exists and Anchi's proxy applies the egress list and refuses private addresses) | `default_permissions`, a `permissions.anchi` profile or `network_proxy` is already configured |
+| `~/.anchi/host/bin/claude`, `codex` | Shims that set `HTTPS_PROXY`, the CA variables and the placeholder variables (`GH_TOKEN`, `AWS_ACCESS_KEY_ID`, `LINEAR_API_KEY`, …) and run the real command found later on `PATH`                                                                                                                                                                                                                                                                                                                     | —                                                                                             |
 
 The denied paths are `~/.anchi/host/state` (the vault, the CA key and the control token), `~/.config/anchi`, `~/.ssh`, `~/.aws`, `~/.config/gh` and `~/.netrc`; the rest of `~/.anchi/host` (the trust bundle, the shims, the profile and the audit log) stays readable, since the sandboxed tools verify the proxy's certificates with the bundle. `CLAUDE_CONFIG_DIR` and `CODEX_HOME` in the daemon's environment move the two files.
 
@@ -77,14 +77,14 @@ Only the hosts of connectors you connected are terminated and inspected (`api.gi
 With `sandboxes` in `~/.anchi/settings.yaml`, agents run from your computer too, each task in a sandbox made for it and removed after it:
 
 ```yaml
-sandboxes: sbx            # or instabox
+sandboxes: sbx # or instabox
 ```
 
 ```yaml
 sandboxes:
   default: sbx
   agents:
-    reviewer: instabox    # an exception, by agent id
+    reviewer: instabox # an exception, by agent id
 ```
 
 - `sbx`: a microVM on this computer ([Docker Sandboxes](https://docs.docker.com/sandboxes/)), with a Docker Engine of its own. Sign in with `sbx login`, run `sbx settings set ssh.agentForwardingEnabled false` and `sbx daemon restart`; Anchi starts no sandbox while SSH agent forwarding is on.
@@ -98,7 +98,9 @@ For `sbx`, the Linux builds of Node.js, Claude Code and Codex are downloaded onc
 
 In the sandbox's Docker, images are pulled through the proxy: an agent with an egress list needs the registry's hosts in it. Containers reach the network only with `--network host`, and HTTPS from inside them needs the proxy's CA (`/etc/ssl/certs/ca-certificates.crt`).
 
-Not available in sandboxes yet: Hermes, custom images, polling triggers, and the connectors that run as services on a remote server (Slack, Notion, Gmail, Drive, X, Reddit). An agent that needs one is refused with the reason. A local sandbox also lacks the C toolchain, Go and Rust versions of the cell image.
+Slack works in task sandboxes as it does on a server: connect a bot token with `anchi setup service slack` ([how to get one](CONNECTORS.md#slack)) and give an agent the `slack` connector. The agent gets the tools `slack_channels`, `slack_history`, `slack_replies` and `slack_post`; the services process calls Slack and returns the result, so there is not even a placeholder in the sandbox. Posts wait for your approval, with their whole text, when the agent's `approvals` or `anchi setup service-mode slack ask` says so. Your own `claude` and `codex` sessions do not get these tools.
+
+Not available in sandboxes yet: Hermes, custom images, polling triggers, and the connectors Notion, Gmail, Drive, X and Reddit, which run as services on a remote server. An agent that needs one is refused with the reason. A local sandbox also lacks the C toolchain, Go and Rust versions of the cell image.
 
 ## Boundary
 

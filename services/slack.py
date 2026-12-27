@@ -1,4 +1,4 @@
-"""Slack connector (bot token): list joined channels, read history, post messages."""
+"""Slack connector (bot token): list joined channels, read history and threads, post messages."""
 
 import json
 import re
@@ -14,6 +14,8 @@ TS = re.compile(r'[0-9]{1,16}\.[0-9]{1,8}')
 ERRORS = {
     'not_in_channel': 'NOT_IN_CHANNEL',
     'channel_not_found': 'NOT_IN_CHANNEL',
+    'thread_not_found': 'THREAD_NOT_FOUND',
+    'missing_scope': 'MISSING_SCOPE',
     'invalid_auth': 'REAUTH_REQUIRED',
     'token_revoked': 'REAUTH_REQUIRED',
     'account_inactive': 'REAUTH_REQUIRED',
@@ -28,8 +30,11 @@ def validate(op, params):
         fields(params, ('limit',), ('limit',))
         if type(params['limit']) is not int or not 1 <= params['limit'] <= 200:
             raise Denied('BAD_LIMIT')
-    elif op == 'slack.history':
-        fields(params, ('channel', 'limit', 'oldest', 'cursor'), ('channel', 'limit'))
+    elif op in ('slack.history', 'slack.replies'):
+        thread = ('thread_ts',) if op == 'slack.replies' else ()
+        fields(params, ('channel', 'limit', 'oldest', 'cursor', *thread), ('channel', 'limit', *thread))
+        if thread and (not isinstance(params['thread_ts'], str) or not TS.fullmatch(params['thread_ts'])):
+            raise Denied('BAD_THREAD')
         if not isinstance(params['channel'], str) or not CHANNEL.fullmatch(params['channel']):
             raise Denied('BAD_CHANNEL')
         if type(params['limit']) is not int or not 1 <= params['limit'] <= 50:
@@ -76,10 +81,15 @@ def history(token, params):
         query['oldest'] = params['oldest']
     if 'cursor' in params:
         query['cursor'] = params['cursor']
-    result = call(token, 'GET', '/api/conversations.history?' + urlencode(query))
+    method, size = 'history', params['limit']
+    if 'thread_ts' in params:
+        # The thread's first message comes on top of the limit.
+        method, size = 'replies', size + 1
+        query['ts'] = params['thread_ts']
+    result = call(token, 'GET', f'/api/conversations.{method}?' + urlencode(query))
     messages = []
     clipped = False
-    for m in result.get('messages', [])[: params['limit']]:
+    for m in result.get('messages', [])[:size]:
         item = {'ts': m.get('ts'), 'user': m.get('user', ''), 'text': str(m.get('text', ''))[:4000]}
         if m.get('thread_ts'):
             item['thread_ts'] = m['thread_ts']
@@ -123,7 +133,7 @@ def handle(request):
     if op == 'status':
         fields(request, ('op',), ('op',))
         return rpc(connector_base.AUTH_SOCKET, {'op': 'status'})['slack']
-    if op not in ('channels', 'history', 'post'):
+    if op not in ('channels', 'history', 'replies', 'post'):
         raise Denied('OPERATION_DENIED')
     request_id = request.get('request_id')
     params = {k: v for k, v in request.items() if k not in ('op', 'request_id')}
@@ -133,6 +143,6 @@ def handle(request):
     token, account = cred['token'], cred['generation']
     if op == 'channels':
         return connector_base.read(SELF, operation, params, account, lambda: channels(token, params['limit']))
-    if op == 'history':
+    if op in ('history', 'replies'):
         return connector_base.read(SELF, operation, params, account, lambda: history(token, params))
     return connector_base.write(SELF, operation, params, account, request_id, lambda p: p, lambda p: post(token, p))

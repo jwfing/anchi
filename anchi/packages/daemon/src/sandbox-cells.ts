@@ -22,6 +22,7 @@ import { pipeline } from 'node:stream/promises';
 import type { ControlClient } from '@anchi/host-services/client';
 import { abandon, feed, GuestError, NAME, within } from './guest.ts';
 import { REPO_ROOT } from './host.ts';
+import { HOST_SERVICE_CONNECTORS } from '@anchi/core';
 import { type HostPaths, PROXY_CONNECTORS } from './host-placement.ts';
 import {
   type RunningSandbox,
@@ -218,7 +219,8 @@ export class SandboxCells {
     if (runtime !== 'claude-code' && runtime !== 'codex')
       throw new GuestError('SANDBOX_RUNTIME_UNSUPPORTED', runtime);
     if (sandbox !== 'cell') throw new GuestError('SANDBOX_MODE_UNSUPPORTED', sandbox);
-    const other = list(connectors).filter((c) => !PROXY_CONNECTORS.includes(c as never));
+    const known: readonly string[] = [...PROXY_CONNECTORS, ...HOST_SERVICE_CONNECTORS];
+    const other = list(connectors).filter((c) => !known.includes(c));
     if (other.length) throw new GuestError('SANDBOX_CONNECTOR_UNSUPPORTED', other.join(','));
     return {
       task,
@@ -692,7 +694,7 @@ export class SandboxCells {
   }
 }
 
-type Connector = (typeof PROXY_CONNECTORS)[number];
+type Connector = (typeof PROXY_CONNECTORS | typeof HOST_SERVICE_CONNECTORS)[number];
 
 /** Registers sandboxes with the services over their control socket. */
 export function hostRegistrar(client: Pick<ControlClient, 'call'>): SandboxRegistrar {

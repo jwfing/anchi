@@ -89,6 +89,8 @@ export class ServiceSetup {
       error?: string;
     }) => void = () => {},
     private openUrl: (url: string) => void = openInBrowser,
+    /** The services this placement has. */
+    private readonly ids: readonly ServiceConnectorId[] = SERVICE_IDS,
   ) {}
 
   private get exec(): Exec {
@@ -105,7 +107,7 @@ export class ServiceSetup {
     const all = await json(this.exec, [`${SERVICES}/admin.py`, 'status']);
     const rules = ((await json(this.exec, [`${SERVICES}/policy_admin.py`, 'rules'])).rules ??
       {}) as Record<string, string>;
-    const services = SERVICE_IDS.map((id) => {
+    const services = this.ids.map((id) => {
       const s = (all[id] ?? {}) as Record<string, unknown>;
       const accounts = (Array.isArray(s.accounts) ? s.accounts : []).map(
         (a: Record<string, unknown>): ServiceAccountStatus => ({

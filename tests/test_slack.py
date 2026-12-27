@@ -46,6 +46,17 @@ class SlackTests(ConnectorHarness):
         self.assertEqual(set(result['messages'][0]), {'ts', 'user', 'text', 'thread_ts'})
         self.assertIn('oldest=1700000000', self.calls[1][1])
 
+    def test_replies_reads_one_thread_with_its_first_message(self):
+        thread = {'ok': True, 'messages': [{'ts': f'{i}.1', 'user': 'U1', 'text': str(i)} for i in range(1, 5)]}
+        self.responses = [(200, json.dumps(thread).encode())]
+        result = slack.handle({'op': 'replies', 'channel': 'C1', 'thread_ts': '1.1', 'limit': 2})
+        self.assertEqual([m['text'] for m in result['messages']], ['1', '2', '3'])
+        self.assertTrue(self.calls[0][1].startswith('/api/conversations.replies?'))
+        self.assertIn('ts=1.1', self.calls[0][1])
+        for params in ({'channel': 'C1', 'limit': 2}, {'channel': 'C1', 'limit': 2, 'thread_ts': 'x'}):
+            with self.assertRaises(Denied):
+                slack.validate('slack.replies', params)
+
     def test_ok_false_maps_to_fixed_codes(self):
         for error, code in (
             ('not_in_channel', 'NOT_IN_CHANNEL'),

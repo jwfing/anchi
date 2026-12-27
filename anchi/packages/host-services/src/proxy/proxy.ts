@@ -6,13 +6,15 @@ import {
 } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { chmodSync, mkdirSync, rmSync } from 'node:fs';
-import { connect, type Socket } from 'node:net';
+import { connect, type Server as NetServer, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { Transform } from 'node:stream';
 import { createSecureContext, TLSSocket } from 'node:tls';
 import {
   ControlError,
   type ProxyConnector,
+  type SandboxConnector,
+  SERVICE_CONNECTORS,
   SANDBOX_RUNTIMES,
   type SandboxRuntime,
 } from '../control/protocol.ts';
@@ -40,6 +42,7 @@ import { verifyAccount, VerifyError, verifyRequests } from '../rules/verify.ts';
 import { type Access, accessRefusal } from '../rules/access.ts';
 import { isWrite } from '../rules/writes.ts';
 import { RULES } from '../rules/table.ts';
+import type { ConnectorServices } from '../services/connectors.ts';
 import { type PullRequestFacts, pullRequestFacts } from './pull-request.ts';
 import { VaultError } from '../vault/envelope.ts';
 import type { Approvals } from './approvals.ts';
@@ -89,11 +92,11 @@ export interface SandboxRegistration {
   task: string;
   agent: string;
   runtime: SandboxRuntime;
-  connectors: ProxyConnector[];
+  connectors: SandboxConnector[];
   ask: string[];
   high_risk_disabled: string[];
   egress: string[] | null;
-  access?: Partial<Record<ProxyConnector, 'read' | 'comment'>>;
+  access?: Partial<Record<SandboxConnector, 'read' | 'comment'>>;
   comment_on?: string | null;
 }
 
@@ -106,6 +109,8 @@ interface Sandbox extends Session {
   principal: Principal;
   server: Server;
   path: string;
+  /** A listener per connector the services process works itself. */
+  services: { server: NetServer; path: string }[];
   sockets: Set<Socket>;
   hosts: Set<string>;
 }
@@ -149,6 +154,7 @@ export class HostProxy {
       log: (line: string) => void;
       /** Directory of the sandboxes' sockets; without it no sandbox can be registered. */
       sandboxDir?: string;
+      services?: ConnectorServices;
       /** Tests point hosts at local servers; the real proxy resolves and checks every host. */
       network?: {
         resolve?: (host: string) => Promise<{ address: string | null; reason: string | null }>;
@@ -230,9 +236,11 @@ export class HostProxy {
    * Opens a sandbox's own listener and says where it is. The caller connects the sandbox's relay
    * to that path and to nothing else; the path is what identifies the sandbox from then on.
    */
-  async registerSandbox(
-    spec: SandboxRegistration,
-  ): Promise<{ socket: string; identifiers: Record<string, string> }> {
+  async registerSandbox(spec: SandboxRegistration): Promise<{
+    socket: string;
+    services: Record<string, string>;
+    identifiers: Record<string, string>;
+  }> {
     const dir = this.deps.sandboxDir;
     if (!dir) throw new ControlError('SANDBOXES_UNAVAILABLE');
     if (spec.task === PRINCIPAL) throw new ControlError('BAD_TASK');
@@ -257,7 +265,10 @@ export class HostProxy {
       if (typeof region === 'string') identifiers.aws_region = region;
     }
     const grants = new Set<string>([...spec.connectors, spec.runtime]);
-    const path = join(dir, `${randomBytes(6).toString('hex')}.sock`);
+    const name = randomBytes(6).toString('hex');
+    const path = join(dir, `${name}.sock`);
+    const wanted = SERVICE_CONNECTORS.filter((c) => spec.connectors.includes(c));
+    if (wanted.length && !this.deps.services) throw new ControlError('SERVICES_UNAVAILABLE');
     const principal: Principal = {
       task: spec.task,
       agent: spec.agent,
@@ -273,22 +284,37 @@ export class HostProxy {
       egressNotices: new Set(),
     };
     const sockets = new Set<Socket>();
-    const sandbox: Sandbox = { principal, path, sockets, hosts: new Set(), server: null as never };
+    const sandbox: Sandbox = {
+      principal,
+      path,
+      sockets,
+      hosts: new Set(),
+      server: null as never,
+      services: wanted.map((id) => ({
+        server: this.deps.services!.listener(id, principal),
+        path: join(dir, `${name}-${id}.sock`),
+      })),
+    };
     sandbox.server = this.createListener(sandbox);
-    sandbox.server.on('connection', (socket: Socket) => {
-      sockets.add(socket);
-      socket.on('close', () => sockets.delete(socket));
-    });
+    const listeners = [{ server: sandbox.server as NetServer, path }, ...sandbox.services];
+    for (const { server } of listeners)
+      server.on('connection', (socket: Socket) => {
+        sockets.add(socket);
+        socket.on('close', () => sockets.delete(socket));
+      });
     // Reserved before the first await, so a second registration cannot take the same task.
     this.sandboxes.set(spec.task, sandbox);
     try {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
-      await new Promise<void>((resolve, reject) => {
-        sandbox.server.once('error', reject);
-        sandbox.server.listen(path, resolve);
-      });
-      chmodSync(path, 0o600);
+      for (const l of listeners) {
+        await new Promise<void>((resolve, reject) => {
+          l.server.once('error', reject);
+          l.server.listen(l.path, resolve);
+        });
+        chmodSync(l.path, 0o600);
+      }
     } catch (err) {
+      for (const { server } of listeners) server.close();
       this.sandboxes.delete(spec.task);
       this.deps.log(`sandbox listener: ${(err as Error).message}`);
       throw new ControlError('LISTEN_FAILED');
@@ -303,7 +329,11 @@ export class HostProxy {
       egress: principal.egress ? [...principal.egress].sort() : null,
       ...(levels.length ? { access: principal.access.levels, comment_on: commentOn } : {}),
     });
-    return { socket: path, identifiers };
+    return {
+      socket: path,
+      services: Object.fromEntries(wanted.map((id, i) => [id, sandbox.services[i]!.path])),
+      identifiers,
+    };
   }
 
   /** Ends a sandbox's access at once: open connections, held writes and the listener. */
@@ -314,8 +344,12 @@ export class HostProxy {
     sandbox.principal.removed = true;
     this.deps.approvals.drop(task);
     for (const socket of sandbox.sockets) socket.destroy();
-    await new Promise<void>((resolve) => sandbox.server.close(() => resolve()));
-    rmSync(sandbox.path, { force: true });
+    await Promise.all(
+      [sandbox, ...sandbox.services].map(async ({ server, path }) => {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        rmSync(path, { force: true });
+      }),
+    );
     this.deps.audit.row({ event: 'unregister', task, agent: sandbox.principal.agent });
     return { removed: true };
   }

@@ -67,6 +67,15 @@ it('goes round review and revision, and stops at the limit', () => {
   expect(advance(def, 'reviewing', d.vars, { ok: false })).toMatchObject({ outcome: 'needs-you' });
 });
 
+it('holds Slack to a level, and refuses one that is not enforced', () => {
+  const access = (value: string) => () =>
+    parse(FILE.replace('access: { github: comment }', `access: { github: comment, ${value} }`));
+  expect(access('slack: read')).not.toThrow();
+  expect(access('slack: ask')).not.toThrow();
+  expect(access('slack: comment')).toThrow('comment is for github');
+  expect(access('notion: read')).toThrow('only ask and write are enforced');
+});
+
 it('needs its input, and no other', () => {
   expect(() => startRun(def, {})).toThrow('"request" is needed');
   expect(() => startRun(def, { request: 'x', pr: 'a/b#2' })).toThrow('unknown input');

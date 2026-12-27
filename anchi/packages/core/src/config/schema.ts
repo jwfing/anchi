@@ -22,6 +22,8 @@ export const PROXY_CONNECTORS = [
 ] as const;
 /** Connectors served by trusted VM services, reached through per-cell sockets. */
 export const SERVICE_CONNECTORS = ['gmail', 'drive', 'notion', 'slack', 'x', 'reddit'] as const;
+/** Those that task sandboxes on your computer have too. */
+export const HOST_SERVICE_CONNECTORS = ['slack'] as const;
 /**
  * Services that publish under the user's public identity. Their writes ask unless the service's
  * mode or the agent's `approvals` says `auto`; an agent's `auto` applies even while the service asks.

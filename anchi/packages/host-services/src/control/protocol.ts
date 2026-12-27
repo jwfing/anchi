@@ -21,6 +21,10 @@ export const PROXY_CONNECTORS = [
   'discord',
 ] as const;
 export type ProxyConnector = (typeof PROXY_CONNECTORS)[number];
+/** Connectors this process works itself, through tools (services/connectors.ts); sandboxes only. */
+export const SERVICE_CONNECTORS = ['slack'] as const;
+export type ServiceConnector = (typeof SERVICE_CONNECTORS)[number];
+export type SandboxConnector = ProxyConnector | ServiceConnector;
 /** Runtimes a sandbox can run; the vault holds one credential for each. */
 export const SANDBOX_RUNTIMES = ['claude', 'codex'] as const;
 export type SandboxRuntime = (typeof SANDBOX_RUNTIMES)[number];
@@ -29,6 +33,9 @@ export const APPROVAL_ID = /^[0-9a-f]{16}$/;
 export const CONTROL_MAX = 64 * 1024;
 
 const connector = z.enum(PROXY_CONNECTORS);
+const service = z.enum(SERVICE_CONNECTORS);
+const sandboxConnector = z.enum([...PROXY_CONNECTORS, ...SERVICE_CONNECTORS]);
+const SANDBOX_CONNECTORS_MAX = sandboxConnector.options.length;
 const token = z.string().regex(/^[0-9a-f]{64}$/);
 
 export const registerSchema = z.strictObject({
@@ -50,15 +57,15 @@ export const registerSandboxSchema = z.strictObject({
   task: z.string().regex(NAME),
   agent: z.string().regex(NAME),
   runtime: z.enum(SANDBOX_RUNTIMES),
-  connectors: z.array(connector).max(PROXY_CONNECTORS.length),
-  ask: z.array(connector).max(PROXY_CONNECTORS.length).default([]),
+  connectors: z.array(sandboxConnector).max(SANDBOX_CONNECTORS_MAX),
+  ask: z.array(sandboxConnector).max(SANDBOX_CONNECTORS_MAX).default([]),
   high_risk_disabled: z
     .array(z.string().regex(/^[a-z0-9-]{1,40}$/))
     .max(30)
     .default([]),
   egress: z.array(z.string().regex(EGRESS_PATTERN)).max(100).nullable().default(null),
   /** Connectors the sandbox may use for less than their credential allows (rules/access.ts). */
-  access: z.partialRecord(connector, z.enum(['read', 'comment'])).default({}),
+  access: z.partialRecord(sandboxConnector, z.enum(['read', 'comment'])).default({}),
   comment_on: z.string().regex(PULL_REQUEST).nullable().default(null),
 });
 
@@ -125,7 +132,7 @@ export const requestSchema = z.discriminatedUnion('op', [
   z.strictObject({
     op: z.literal('credentials.import'),
     token,
-    connector: z.enum(PROXY_CONNECTORS.filter((c) => c !== 'aws') as [ProxyConnector]),
+    connector: z.enum([...PROXY_CONNECTORS, ...SERVICE_CONNECTORS]).exclude(['aws']),
     value: z.string().min(1).max(1000),
   }),
   z.strictObject({
@@ -136,6 +143,15 @@ export const requestSchema = z.discriminatedUnion('op', [
     session_token: z.string().min(1).max(4096).optional(),
     region: z.string().min(1).max(40),
   }),
+  z.strictObject({ op: z.literal('services.rules'), token }),
+  z.strictObject({
+    op: z.literal('services.setMode'),
+    token,
+    service,
+    mode: z.enum(['auto', 'ask']),
+  }),
+  z.strictObject({ op: z.literal('services.probe'), token, service }),
+  z.strictObject({ op: z.literal('services.disconnect'), token, service }),
   z.strictObject({ op: z.literal('credentials.remove'), token, connector }),
   z.strictObject({
     op: z.literal('credentials.setAccount'),

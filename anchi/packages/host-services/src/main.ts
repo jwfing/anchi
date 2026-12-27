@@ -10,6 +10,7 @@ import { Approvals } from './proxy/approvals.ts';
 import { Audit } from './proxy/audit.ts';
 import { CertificateAuthority, writeBundle } from './proxy/ca.ts';
 import { HostProxy } from './proxy/proxy.ts';
+import { ConnectorServices } from './services/connectors.ts';
 import { checkSettings, loadSettings, saveSettings } from './proxy/settings.ts';
 import { Vault } from './vault/store.ts';
 
@@ -30,6 +31,7 @@ export class HostServices {
   readonly approvals: Approvals;
   readonly audit: Audit;
   readonly ca: CertificateAuthority;
+  readonly services: ConnectorServices;
   readonly proxy: HostProxy;
   readonly control: ControlServer;
   private settings;
@@ -52,6 +54,12 @@ export class HostServices {
     this.approvals = new Approvals(this.settings.approval_timeout_s);
     this.audit = new Audit(this.paths.audit);
     this.ca = new CertificateAuthority(this.paths.ca, openssl);
+    this.services = new ConnectorServices({
+      credentials: this.credentials,
+      approvals: this.approvals,
+      audit: this.audit,
+      modesFile: this.paths.serviceModes,
+    });
     this.proxy = new HostProxy({
       ca: this.ca,
       audit: this.audit,
@@ -60,6 +68,7 @@ export class HostServices {
       settings: () => this.settings,
       log: this.log,
       sandboxDir: this.paths.sandboxes,
+      services: this.services,
     });
     this.control = new ControlServer(
       this.paths.control,
@@ -168,6 +177,17 @@ export class HostServices {
           } = r as Extract<ControlRequest, { op: 'credentials.importAws' }>;
           return this.guarded(() => this.credentials.importAws(value));
         },
+        'services.rules': () => ({ rules: this.services.rules() }),
+        'services.setMode': (r) => {
+          const request = r as Extract<ControlRequest, { op: 'services.setMode' }>;
+          return { rules: this.services.setMode(request.service, request.mode) };
+        },
+        'services.probe': (r) =>
+          this.services.probe((r as Extract<ControlRequest, { op: 'services.probe' }>).service),
+        'services.disconnect': (r) =>
+          this.services.disconnect(
+            (r as Extract<ControlRequest, { op: 'services.disconnect' }>).service,
+          ),
         'credentials.remove': (r) =>
           this.guarded(() =>
             this.credentials.remove(

@@ -82,8 +82,16 @@ CONNECTORS = {
         hosts=('slack.com',),
         credential='token:slack',
         module='slack',
-        ops={'slack.status': READ, 'slack.channels': READ, 'slack.history': READ, 'slack.post': WRITE},
-        paths=(r'/api/(conversations\.list|conversations\.history|chat\.postMessage|auth\.test|auth\.revoke)(\?.*)?',),
+        ops={
+            'slack.status': READ,
+            'slack.channels': READ,
+            'slack.history': READ,
+            'slack.replies': READ,
+            'slack.post': WRITE,
+        },
+        paths=(
+            r'/api/(conversations\.list|conversations\.history|conversations\.replies|chat\.postMessage|auth\.test|auth\.revoke)(\?.*)?',
+        ),
     ),
     'x': Connector(
         id='x',

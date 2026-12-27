@@ -223,7 +223,8 @@ function parse(v: Record<string, unknown>): Approval | undefined {
     connector: str(v.connector, 20),
     operation: str(v.operation, 300),
     host: str(v.host, 200),
-    summary: str(v.summary, 4000),
+    // Whole: the user approves the exact content of a message.
+    summary: str(v.summary, 65_536),
     createdAt: typeof v.created_at === 'number' ? v.created_at * 1000 : Date.now(),
     timeout: typeof v.timeout === 'number' ? v.timeout : 300,
     reason: str(v.reason, 200),

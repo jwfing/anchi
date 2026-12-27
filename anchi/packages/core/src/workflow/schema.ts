@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { connectorSchema, idSchema, PROXY_CONNECTORS } from '../config/schema.ts';
+import {
+  connectorSchema,
+  HOST_SERVICE_CONNECTORS,
+  idSchema,
+  PROXY_CONNECTORS,
+} from '../config/schema.ts';
 import { exprPaths, templateExprs } from './expr.ts';
 
 const name = z
@@ -137,7 +142,7 @@ export const workflowSchema = z
         issue([...at, 'run', 'result', 'ok'], '"ok" is reserved');
       for (const [connector, level] of Object.entries(run.access)) {
         if (level !== 'read' && level !== 'comment') continue;
-        if (!(PROXY_CONNECTORS as readonly string[]).includes(connector))
+        if (![...PROXY_CONNECTORS, ...HOST_SERVICE_CONNECTORS].includes(connector as never))
           issue([...at, 'run', 'access', connector], 'only ask and write are enforced for it');
         if (level !== 'comment') continue;
         if (connector !== 'github')
