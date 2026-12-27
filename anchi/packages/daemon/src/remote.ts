@@ -326,6 +326,16 @@ export type ProbeResult =
   | { kind: 'unreachable'; detail: string }
   | { kind: 'error'; detail: string };
 
+/** The bridge reached the server and found no daemon socket, as opposed to SSH or the network failing. */
+export function daemonNotRunning(err: unknown): boolean {
+  return (
+    err instanceof RemoteError &&
+    typeof err.reason === 'number' &&
+    err.reason !== 255 &&
+    /anchi-bridge: the Anchi daemon is not running/.test(err.message)
+  );
+}
+
 /** A missing bridge needs first-time setup, not an endless reconnect loop. */
 export function bridgeMissing(err: unknown): boolean {
   const reason = err instanceof RemoteError ? err.reason : undefined;
