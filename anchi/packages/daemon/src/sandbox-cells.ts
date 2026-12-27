@@ -114,16 +114,17 @@ class CellChild extends EventEmitter {
   }
 }
 
-interface Live {
+interface Box {
   id: string;
-  agent: string;
   backend: SandboxBackend;
+  saving?: Promise<void>;
+}
+
+interface Live extends Box {
+  agent: string;
   running?: RunningSandbox;
   /** Resolves when the sandbox is gone. */
   closed: Promise<void>;
-  /** The home was saved after the last turn began. */
-  saved: boolean;
-  saving?: Promise<void>;
 }
 
 /** What is needed to find a sandbox again after a crash. */
@@ -142,6 +143,8 @@ export interface SandboxCellsOptions {
   settings: SandboxSettings;
   registrar: SandboxRegistrar;
   log?: (line: string) => void;
+  /** Tells the user something in the task's transcript. */
+  notice?: (task: string, text: string) => void;
   /** Replaced by tests. */
   backends?: Partial<Record<BackendName, SandboxBackend>>;
   runnerDir?: string;
@@ -222,6 +225,9 @@ export class SandboxCells {
       if (previous.running) void previous.running.stop().catch(() => {});
       await previous.closed;
     }
+    // One whose home could not be saved is newer than the saved home: try again, or do not start.
+    for (const [id, trace] of Object.entries(this.records()))
+      if (trace.task === task && trace.unsaved) await this.retire(id, trace);
     const name = this.backendOf(agent);
     const backend = this.backends[name];
     const tools = sandboxTools(cell.runtime, backend.arch);
@@ -232,7 +238,6 @@ export class SandboxCells {
       id,
       agent,
       backend,
-      saved: false,
       closed: new Promise((resolve) => (gone = resolve)),
     };
     this.live.set(task, live);
@@ -249,7 +254,7 @@ export class SandboxCells {
           tools,
           pack: () => this.pack(agent),
           restore: () => this.restore(task, live),
-          save: () => (live.saved ? Promise.resolve() : this.save(task, live)),
+          save: () => this.finalSave(task, live),
         },
         (line) => {
           if (line.startsWith('sandbox ')) removed = false;
@@ -258,10 +263,6 @@ export class SandboxCells {
       );
       live.running = running;
       this.remember(id, { task, backend: name, unsaved: true });
-      child.stdin.on('data', () => {
-        if (live.saved) this.remember(id, { task, backend: name, unsaved: true });
-        live.saved = false;
-      });
       child.stdin.pipe(running.child.stdin);
       running.child.stdin.on('error', () => {});
       running.child.stdout.pipe(child.stdout, { end: false });
@@ -313,27 +314,28 @@ export class SandboxCells {
         id: traces[0]![0],
         agent: '',
         backend: this.backends[traces[0]![1].backend],
-        saved: false,
         closed: Promise.resolve(),
       };
       live.closed = Promise.all(
-        traces.map(async ([id, { backend: name, unsaved }]) => {
-          const backend = this.backends[name];
-          if (unsaved)
-            await this.save(task, { ...live, id, backend }).catch((err: Error) =>
-              this.log(`the home of ${task} was not saved: ${err.message}`),
-            );
-          await backend
-            .destroy(id)
-            .then(() => this.forget(id))
-            .catch((err: Error) => this.log(`sandbox ${id} not removed: ${err.message}`));
-        }),
+        traces.map(([id, trace]) =>
+          this.retire(id, trace).catch((err: Error) =>
+            this.log(`sandbox ${id} not removed: ${err.message}`),
+          ),
+        ),
       ).then(() => {
         if (this.live.get(task) === live) this.live.delete(task);
       });
       if (!this.live.has(task)) this.live.set(task, live);
     }
     return [...byTask.keys()];
+  }
+
+  /** Removes a sandbox left behind, after saving its home if that was not done. */
+  private async retire(id: string, { task, backend: name, unsaved }: Trace): Promise<void> {
+    const backend = this.backends[name];
+    if (unsaved) await this.finalSave(task, { id, backend });
+    await backend.destroy(id);
+    this.forget(id);
   }
 
   private get recordFile(): string {
@@ -376,12 +378,36 @@ export class SandboxCells {
   }
 
   /** The home as the sandbox packs it. Kept as it is: this computer never unpacks it. */
-  private save(task: string, live: Live): Promise<void> {
+  private save(task: string, live: Box): Promise<void> {
     live.saving ??= this.saveHome(task, live).finally(() => (live.saving = undefined));
     return live.saving;
   }
 
-  private async saveHome(task: string, live: Live): Promise<void> {
+  /**
+   * The save after which the sandbox is removed, so nothing older counts: neither an earlier
+   * checkpoint nor one still running, since the sandbox may have written files after it.
+   */
+  private async finalSave(task: string, box: Box): Promise<void> {
+    await box.saving?.catch(() => {});
+    try {
+      await this.save(task, box);
+    } catch (err) {
+      const reason = (err as Error).message;
+      if (await box.backend.exists(box.id).catch(() => true)) {
+        this.log(`the home of ${task} was not saved, sandbox ${box.id} is kept: ${reason}`);
+        this.opts.notice?.(
+          task,
+          `this task's files could not be saved (${reason}), so its sandbox is kept. Continue the task to try again; deleting the task discards them.`,
+        );
+        throw new GuestError('SANDBOX_HOME_NOT_SAVED', reason);
+      }
+      this.log(`the home of ${task} is lost, its sandbox ${box.id} is gone: ${reason}`);
+    }
+    const trace = this.records()[box.id];
+    if (trace) this.remember(box.id, { ...trace, unsaved: false });
+  }
+
+  private async saveHome(task: string, live: Box): Promise<void> {
     const file = this.home(task);
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     const excludes = NOT_SAVED.map((path) => `--exclude='${path}'`).join(' ');
@@ -411,9 +437,6 @@ export class SandboxCells {
       const code = await ended;
       if (code !== 0 && code !== 1) throw new Error(`tar ended with ${code}`);
       renameSync(temporary, file);
-      live.saved = true;
-      const trace = this.records()[live.id];
-      if (trace) this.remember(live.id, { ...trace, unsaved: false });
     } catch (err) {
       child.kill('SIGKILL');
       rmSync(temporary, { force: true });
@@ -443,8 +466,13 @@ export class SandboxCells {
     await this.save(task, live);
   }
 
-  /** Deletes the homes of tasks that no longer exist. */
+  /** Deletes the homes of tasks that no longer exist, and the sandboxes kept for them. */
   prune(exists: (task: string) => boolean): void {
+    for (const [id, trace] of Object.entries(this.records()))
+      if (!exists(trace.task) && !this.live.has(trace.task))
+        void this.retire(id, { ...trace, unsaved: false }).catch((err: Error) =>
+          this.log(`sandbox ${id} not removed: ${err.message}`),
+        );
     let names: string[] = [];
     try {
       names = readdirSync(this.opts.paths.homes);

@@ -32,6 +32,8 @@ const START_HINTS: Record<string, string> = {
   SBX_SSH_AGENT_FORWARDING:
     'sandboxes could sign with your SSH keys; run `sbx settings set ssh.agentForwardingEnabled false`, then `sbx daemon restart`',
   INSTABOX_UNAVAILABLE: 'install the instabox CLI and sign in: `instabox login`',
+  SANDBOX_HOME_NOT_SAVED:
+    'the files of the last turn are still in its sandbox and could not be saved; free disk space or make them smaller than 1 GB (docs/HOST_PLACEMENT.md), then continue the task. Deleting the task discards them',
   SANDBOX_IMAGE_UNSUPPORTED:
     'task sandboxes run the built-in image only; remove `image` from the agent',
   SANDBOX_RUNTIME_UNSUPPORTED: 'task sandboxes run Claude Code and Codex agents',

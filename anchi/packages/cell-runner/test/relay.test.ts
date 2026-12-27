@@ -113,17 +113,19 @@ describe('egress relay', () => {
     cleanup.push(() => host.close());
     const session = http2Connect('http://x', { createConnection: () => evil });
     session.on('error', () => {});
-    const status = (path: string, method = 'POST') =>
-      new Promise<number | string>((resolve) => {
+    // Node 22 closes a refused stream without its status, Node 24 delivers it first.
+    const accepted = (path: string, method = 'POST') =>
+      new Promise<boolean>((resolve) => {
         const s = session.request({ ':method': method, ':path': path });
-        s.on('response', (h) => resolve(h[':status'] as number));
-        s.on('error', (e: NodeJS.ErrnoException) => resolve(e.code ?? 'error'));
+        s.on('response', (h) => resolve(h[':status'] === 200));
+        s.on('error', () => resolve(false));
+        s.on('close', () => resolve(false));
       });
-    expect(await status('/control')).toBe(404);
-    expect(await status('/proxy/../control')).toBe(404);
-    expect(await status('/proxy', 'GET')).toBe(405);
+    expect(await accepted('/control')).toBe(false);
+    expect(await accepted('/proxy/../control')).toBe(false);
+    expect(await accepted('/proxy', 'GET')).toBe(false);
     expect(connections).toBe(0);
-    for (let i = 0; i < MAX_CONNECTIONS + 20; i++) void status('/proxy');
+    for (let i = 0; i < MAX_CONNECTIONS + 20; i++) void accepted('/proxy');
     await expect.poll(() => connections).toBe(MAX_CONNECTIONS);
     await new Promise((r) => setTimeout(r, 100));
     expect(connections).toBe(MAX_CONNECTIONS);

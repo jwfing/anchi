@@ -11,6 +11,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer, type Server } from 'node:net';
@@ -50,6 +51,8 @@ class LocalBackend implements SandboxBackend {
   readonly localTools = false;
   failCreate = false;
   failDestroy = false;
+  failSave = false;
+  gone = false;
   constructor(
     private readonly dir: string,
     readonly calls: string[],
@@ -71,7 +74,10 @@ class LocalBackend implements SandboxBackend {
       return spawn(process.execPath, [RUNNER], { env: { ...process.env, FAKE_MODE: 'ok' } });
     }
     if (line.includes('sha256sum')) return spawn('sh', ['-c', 'cat >/dev/null']);
-    if (line.includes('tar -cz')) this.calls.push('save');
+    if (line.includes('tar -cz')) {
+      this.calls.push('save');
+      if (this.failSave) return spawn('sh', ['-c', 'echo part; exit 2']);
+    }
     if (line.includes('tar -xz')) this.calls.push('restore');
     const own = args.map((a) => a.replaceAll('/home/agent', this.home(id)));
     return spawn(own[0]!, own.slice(1));
@@ -80,6 +86,9 @@ class LocalBackend implements SandboxBackend {
     this.calls.push('destroy');
     if (this.failDestroy) throw new Error('busy');
     void id;
+  }
+  async exists() {
+    return !this.gone;
   }
 }
 
@@ -90,6 +99,7 @@ describe('cells in sandboxes', () => {
   let backend: LocalBackend;
   let guest: Guest;
   let cells: SandboxCells;
+  let notices: string[];
   const paths = () => hostPaths({ root: dir } as Parameters<typeof hostPaths>[0]);
 
   const make = () =>
@@ -98,6 +108,7 @@ describe('cells in sandboxes', () => {
       settings: { default: 'sbx', agents: {} },
       runnerDir: join(dir, 'runner'),
       backends: { sbx: backend },
+      notice: (task, text) => void notices.push(`${task}: ${text}`),
       registrar: {
         register: async () => {
           calls.push('register');
@@ -127,6 +138,7 @@ describe('cells in sandboxes', () => {
     proxy = createServer((s) => s.on('error', () => {}).pipe(s));
     await new Promise<void>((resolve) => proxy.listen(join(dir, 'host.sock'), resolve));
     calls = [];
+    notices = [];
     backend = new LocalBackend(join(dir, 'boxes'), calls);
     cells = make();
     guest = new Guest({
@@ -191,14 +203,60 @@ describe('cells in sandboxes', () => {
     expect(readdirSync(join(dir, 'host/homes'))).toEqual(['dev.tgz']);
   });
 
-  it('scans the saved home, and does not save it twice', async () => {
+  it('saves again at the end what was written after a scan', async () => {
     const session = new CellSession('dev', start());
     await session.ready;
     expect((await guest.scan('dev')).clean).toBe(true);
+    // Without a new turn: a process the agent left running.
+    writeFileSync(join(backend.home(boxes()[0]!), 'work/later'), 'kept');
     session.close();
     await session.exited();
-    expect(calls.slice(3)).toEqual(['save', 'sandbox.scan', 'unregister', 'destroy']);
+    expect(calls.slice(3)).toEqual(['save', 'sandbox.scan', 'unregister', 'save', 'destroy']);
+    const names = execFileSync('tar', ['-tzf', join(dir, 'host/homes/dev.tgz')], {
+      encoding: 'utf8',
+    });
+    expect(names).toContain('work/later');
     await expect(guest.scan('dev')).rejects.toThrow('CELL_NOT_RUNNING');
+  });
+
+  it('keeps a sandbox whose home could not be saved until it is, or the task is deleted', async () => {
+    const session = new CellSession('dev', start());
+    await session.ready;
+    writeFileSync(join(backend.home(boxes()[0]!), 'work/only-copy'), 'x');
+    backend.failSave = true;
+    session.close();
+    await session.exited();
+    expect(calls.slice(3)).toEqual(['unregister', 'save']);
+    expect(notices).toEqual([expect.stringMatching(/^dev: .*could not be saved/)]);
+    // Neither a restart nor a follow-up may drop it or go on from an older home.
+    cells = make();
+    await guest.reap();
+    await expect(new CellSession('dev', start()).ready).rejects.toThrow('SANDBOX_HOME_NOT_SAVED');
+    expect(calls).not.toContain('destroy');
+    expect(existsSync(join(dir, 'host/homes/dev.tgz'))).toBe(false);
+    backend.failSave = false;
+    const again = new CellSession('dev', start());
+    await again.ready;
+    expect(boxes().filter((b) => existsSync(join(backend.home(b), 'work/only-copy')))).toHaveLength(
+      2,
+    );
+    backend.failSave = true;
+    again.close();
+    await again.exited();
+    calls.length = 0;
+    cells.prune(() => false);
+    await expect.poll(() => readFileSync(join(dir, 'host/sandboxes.json'), 'utf8')).toBe('{}');
+    expect(calls).toEqual(['destroy']);
+  });
+
+  it('goes on without a sandbox that is gone', async () => {
+    const session = new CellSession('dev', start());
+    await session.ready;
+    backend.failSave = true;
+    backend.gone = true;
+    session.close();
+    await session.exited();
+    expect(readFileSync(join(dir, 'host/sandboxes.json'), 'utf8')).toBe('{}');
   });
 
   it('leaves nothing behind when a step fails, and saves no empty home', async () => {

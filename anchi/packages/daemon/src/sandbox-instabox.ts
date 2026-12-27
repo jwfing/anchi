@@ -149,4 +149,11 @@ export class InstaboxBackend implements SandboxBackend {
       throw new GuestError('SANDBOX_REMOVE_FAILED', r.stderr.trim().slice(-300));
     rmSync(this.config(id), { force: true });
   }
+
+  async exists(id: string): Promise<boolean> {
+    const r = await this.run(['get', this.name_(id), '--json'], 60_000);
+    if (r.code === 4) return false;
+    if (r.code !== 0) throw new GuestError('INSTABOX_UNAVAILABLE', r.stderr.trim().slice(-300));
+    return true;
+  }
 }

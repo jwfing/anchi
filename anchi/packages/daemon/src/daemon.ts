@@ -604,6 +604,9 @@ export class Daemon {
         settings,
         registrar: hostRegistrar(vm.client),
         log: this.log,
+        notice: (task, text) => {
+          if (!this.stopping) this.hub.notice(task, text);
+        },
       });
     } catch (err) {
       this.log(`task sandboxes are off: ${(err as Error).message}`);

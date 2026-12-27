@@ -36,7 +36,7 @@ Not covered: Codex, a private repository, a push, and channels open for hours.
 
 ## Backends
 
-`daemon/src/sandbox.ts` holds the lifecycle, which is the same everywhere: register, create, install the pinned tools, restore the task's home, start the relay, start the cell runner; at the end cut access first, then save the home and remove the sandbox. A backend only creates, runs a command and removes. `sandbox-cells.ts` answers the hub's cell commands with it, and writes each sandbox down before creating it, so a restart after a crash removes exactly its own.
+`daemon/src/sandbox.ts` holds the lifecycle, which is the same everywhere: register, create, install the pinned tools, restore the task's home, start the relay, start the cell runner; at the end cut access first, then save the home and remove the sandbox, which is kept when the save fails. A backend only creates, runs a command and removes. `sandbox-cells.ts` answers the hub's cell commands with it, and writes each sandbox down before creating it, so a restart after a crash removes exactly its own.
 
 Homes are per task, not per agent as on a server: an agent can have several sandboxes at once, on different machines, and an idle one would overwrite the others' work.
 

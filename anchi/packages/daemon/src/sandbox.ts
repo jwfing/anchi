@@ -32,6 +32,8 @@ export interface SandboxBackend {
   spawn(id: string, args: string[], user: 'root' | 'agent'): ChildProcessWithoutNullStreams;
   /** Removes the sandbox and everything in it, running or not; one that is gone is fine. */
   destroy(id: string): Promise<void>;
+  /** Whether the sandbox is still there, running or not; throws when that cannot be told. */
+  exists(id: string): Promise<boolean>;
 }
 
 /** The services' side of a sandbox: its registration with the proxy. */
@@ -157,7 +159,10 @@ export interface SandboxFiles {
   pack(): ChildProcessWithoutNullStreams;
   /** Puts the task's saved home back, if it has one. */
   restore(id: string): Promise<void>;
-  /** Saves the task's home; called only once the runner was started. */
+  /**
+   * Saves the task's home; called only once the runner was started. When it throws, the sandbox
+   * is kept: it holds the only copy of the task's work.
+   */
   save(id: string): Promise<void>;
 }
 
@@ -217,10 +222,7 @@ export async function startSandbox(
       relay?.close();
       const unregistered = registrar.unregister(task).catch((err: Error) => err);
       for (const child of children) child.kill('SIGTERM');
-      if (started)
-        await files
-          .save(id)
-          .catch((err: Error) => log(`the home of ${task} was not saved: ${err.message}`));
+      if (started) await files.save(id);
       await backend.destroy(id);
       const failed = await unregistered;
       if (failed) throw failed;
@@ -424,6 +426,10 @@ export class SbxBackend implements SandboxBackend {
     const r = await this.run(['rm', '--force', PREFIX + id], 120_000);
     if (r.code !== 0 && (await this.list()).includes(id))
       throw new GuestError('SANDBOX_REMOVE_FAILED', r.stderr.trim().slice(-300));
+  }
+
+  async exists(id: string): Promise<boolean> {
+    return (await this.list()).includes(id);
   }
 
   private async list(): Promise<string[]> {
