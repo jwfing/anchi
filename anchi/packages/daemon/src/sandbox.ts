@@ -261,6 +261,7 @@ export async function startSandbox(
     );
     const timer = setTimeout(() => relay!.close(), RELAY_READY_MS);
     await relay.ready.finally(() => clearTimeout(timer));
+    goOn();
     const env = Object.entries(sandboxEnvironment(cell, identifiers));
     const child = backend.spawn(
       id,

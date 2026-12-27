@@ -249,6 +249,23 @@ describe('cells in sandboxes', () => {
     expect(calls).toEqual(['destroy']);
   });
 
+  it('keeps the old sandbox the latest when the one to follow it fails to start', async () => {
+    const session = new CellSession('dev', start());
+    await session.ready;
+    backend.failDestroy = true;
+    session.close();
+    await session.exited();
+    backend.failCreate = true;
+    await expect(new CellSession('dev', start()).ready).rejects.toThrow('no room');
+    writeFileSync(join(backend.home(boxes()[0]!), 'work/late'), 'x');
+    backend.failCreate = backend.failDestroy = false;
+    const again = new CellSession('dev', start());
+    await again.ready;
+    expect(boxes().filter((b) => existsSync(join(backend.home(b), 'work/late')))).toHaveLength(2);
+    again.close();
+    await again.exited();
+  });
+
   it('saves again after a crash between the last save and the removal', async () => {
     const session = new CellSession('dev', start());
     await session.ready;

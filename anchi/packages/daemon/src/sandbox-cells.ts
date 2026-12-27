@@ -233,14 +233,11 @@ export class SandboxCells {
       await previous.closed;
     }
     // One whose home could not be saved is newer than the saved home: try again, or do not start.
+    // When it cannot be removed either, it stays the latest until the new sandbox takes over below.
     for (const [id, trace] of Object.entries(this.records())) {
       if (trace.task !== task || !trace.unsaved) continue;
-      const old = { id, backend: this.backends[trace.backend] };
-      await this.finalSave(task, old);
-      // From here on the new sandbox has the task's work; what the old one still writes does not count.
-      const superseded = { ...trace, unsaved: false };
-      this.remember(id, superseded);
-      await this.retire(id, superseded).catch((err: Error) =>
+      await this.finalSave(task, { id, backend: this.backends[trace.backend] });
+      await this.retire(id, { ...trace, unsaved: false }).catch((err: Error) =>
         this.log(`sandbox ${id} not removed: ${err.message}`),
       );
     }
@@ -280,7 +277,12 @@ export class SandboxCells {
         () => child.cancelled,
       );
       live.running = running;
-      this.remember(id, { task, backend: name, unsaved: true });
+      // The new sandbox has the task's work from here on, and any older one does not: one write.
+      const records = Object.entries(this.records()).map(([other, trace]): [string, Trace] => [
+        other,
+        trace.task === task ? { ...trace, unsaved: other === id } : trace,
+      ]);
+      this.writeRecords(Object.fromEntries(records));
       child.stdin.pipe(running.child.stdin);
       running.child.stdin.on('error', () => {});
       running.child.stdout.pipe(child.stdout, { end: false });

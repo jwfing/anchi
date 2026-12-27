@@ -63,6 +63,7 @@ A Codex agent in `sbx` did the same work, and continued it after a crash from a 
 
 ## What is missing
 
+- Cancelling a task while its sandbox is set up takes effect after the step under way; for instabox, creating the VM and building its image is one step of about a minute.
 - The connector services (Slack, Notion, Google) do not run in the host services, custom images are refused, and so are polling triggers.
 - The remote sandbox builds its image every time.
 - Restarting the host services ends the access of running sandboxes; their tasks fail and can be continued.
