@@ -60,7 +60,7 @@ import {
   parseBlocks,
   Proposals,
 } from './builder.ts';
-import { Guest, guestPlacement, InGuestTransport, type VmTransport } from './guest.ts';
+import { Guest, guestPlacement, InGuestTransport, type VmTransport, within } from './guest.ts';
 import {
   disableHost,
   enableHost,
@@ -140,6 +140,8 @@ function optionalAccount(v: unknown): string | undefined {
 const STATUSES: TaskStatus[] = ['queued', 'running', 'done', 'failed', 'cancelled'];
 
 const AWS_REFRESH_EVERY_MS = 5 * 60_000;
+/** How long deleting a task waits for its sandbox to go. */
+const DELETE_WAIT_MS = 20_000;
 const AWS_REFRESH_AHEAD_MS = 15 * 60_000;
 
 export interface DaemonOptions {
@@ -605,6 +607,7 @@ export class Daemon {
         settings,
         registrar: hostRegistrar(vm.client),
         log: this.log,
+        exists: (task) => this.store.getTask(task) !== undefined,
         notice: (task, text) => {
           if (!this.stopping) this.hub.notice(task, text);
         },
@@ -616,9 +619,15 @@ export class Daemon {
   }
 
   /** Saved homes go with their tasks. */
-  private pruneHomes(): void {
-    if (!(this.vm instanceof HostTransport)) return;
-    this.vm.sandboxes?.prune((id) => this.store.getTask(id) !== undefined);
+  private pruneHomes(): Promise<void> {
+    if (!(this.vm instanceof HostTransport) || !this.vm.sandboxes) return Promise.resolve();
+    return this.vm.sandboxes.prune();
+  }
+
+  /** Sandboxes of deleted tasks that are still there. */
+  private sandboxesLeft(): { sandboxesLeft?: string[] } {
+    const left = this.vm instanceof HostTransport ? this.vm.sandboxes?.left() : undefined;
+    return left?.length ? { sandboxesLeft: left } : {};
   }
 
   private hostOnly(): HostTransport {
@@ -1147,7 +1156,7 @@ export class Daemon {
     }
     let vm: AgentDeletion['vm'] = null;
     try {
-      this.pruneHomes();
+      void this.pruneHomes();
       vm = await this.guest.purgeAgent(id);
     } catch (err) {
       warnings.push(
@@ -1213,6 +1222,7 @@ export class Daemon {
       cells: this.hub.cellCount(),
       version: APP_VERSION,
       install: this.install,
+      ...this.sandboxesLeft(),
     }),
     'daemon.shutdown': () => {
       setTimeout(() => void this.stop().then(() => process.exit(0)), 50);
@@ -1271,9 +1281,11 @@ export class Daemon {
     'tasks.tree': ({ taskId: id }) => this.store.tree(this.hub.getTask(taskId(id)).rootId),
     'tasks.delete': async ({ taskId: id }) => {
       const deleted = await this.hub.deleteTask(taskId(id));
-      this.pruneHomes();
+      const pruned = this.pruneHomes();
       this.broadcast('tasksDeleted', {});
-      return { deleted };
+      // Long enough to remove one; what takes longer goes on in the background.
+      await within(DELETE_WAIT_MS, pruned, () => {}).catch(() => {});
+      return { deleted, ...this.sandboxesLeft() };
     },
     'tasks.send': ({ taskId: id, text }) => {
       this.noCells();
@@ -1765,14 +1777,14 @@ export class Daemon {
     // Retention: finished tasks older than the configured number of days.
     const purge = () => {
       const n = this.hub.purge(this.retentionDays());
-      this.pruneHomes();
+      void this.pruneHomes();
       if (n) this.log(`retention: deleted ${n} task(s) older than ${this.retentionDays()} days`);
     };
     purge();
     this.purgeTimer = setInterval(purge, 6 * 3600_000);
     this.purgeTimer.unref();
     this.sweepTimer = setInterval(() => {
-      if (this.vm instanceof HostTransport) this.vm.sandboxes?.sweep();
+      if (this.vm instanceof HostTransport) this.vm.sandboxes?.reap();
     }, 10 * 60_000);
     this.sweepTimer.unref();
     this.awsTimer = setInterval(() => void this.refreshAws(), AWS_REFRESH_EVERY_MS);

@@ -69,7 +69,7 @@ export function sandboxSettings(value: unknown): SandboxSettings | undefined {
 
 /** From nothing, a remote sandbox builds its image; the cell's runner answers only after that. */
 export const SANDBOX_START_MS = 15 * 60_000;
-export /** A home that takes longer is not saved: it can hold far more than its archive's size says. */
+/** A home that takes longer is not saved: it can hold far more than its archive's size says. */
 const HOME_SAVE_MS = 10 * 60_000;
 const HOME_MAX_BYTES = 1024 * 1024 * 1024;
 const AUDIT_MAX_ROWS = 2000;
@@ -131,6 +131,8 @@ interface Box {
 interface Live extends Box {
   agent: string;
   running?: RunningSandbox;
+  /** Ends a start that is still under way. */
+  cancel?: () => void;
   /** Resolves when the sandbox is gone. */
   closed: Promise<void>;
 }
@@ -155,6 +157,8 @@ export interface SandboxCellsOptions {
   log?: (line: string) => void;
   /** Tells the user something in the task's transcript. */
   notice?: (task: string, text: string) => void;
+  /** Whether a task still exists: the files of one that was deleted are not saved. */
+  exists?: (task: string) => boolean;
   saveTimeoutMs?: number;
   /** Replaced by tests. */
   backends?: Partial<Record<BackendName, SandboxBackend>>;
@@ -168,10 +172,12 @@ export class SandboxCells {
   private readonly backends: Record<BackendName, SandboxBackend>;
   private readonly log: (line: string) => void;
   private readonly runnerDir: string;
+  private readonly exists: (task: string) => boolean;
 
   constructor(private readonly opts: SandboxCellsOptions) {
     const { paths } = opts;
     this.log = opts.log ?? (() => {});
+    this.exists = opts.exists ?? (() => true);
     this.cache = opts.cache ?? new ToolCache(join(paths.root, 'tools'));
     this.runnerDir = opts.runnerDir ?? join(REPO_ROOT, 'anchi/packages/cell-runner/dist');
     this.backends = {
@@ -243,6 +249,7 @@ export class SandboxCells {
       id,
       agent,
       backend,
+      cancel: () => void child.kill(),
       closed: new Promise((resolve) => (gone = resolve)),
     };
     // From here on the task's sandboxes, older ones too, are this call's: `sweep` and a second
@@ -335,20 +342,19 @@ export class SandboxCells {
   async stop(task: string): Promise<void> {
     const live = this.live.get(task);
     if (!live) return;
-    await live.running?.stop();
+    if (live.running) await live.running.stop();
+    else live.cancel?.();
     await live.closed;
   }
 
   /**
    * Removes what a daemon that did not stop cleanly left, saving each home first. Only the
    * sandboxes it wrote down: others in the same account may belong to another computer. In the
-   * background; a task that continues meanwhile waits for its own.
+   * background; a task that continues meanwhile waits for its own. Those of a live task are its
+   * own to remove. Also run by a timer, for what could not be removed before.
    */
-  reap(keep: string[] = []): string[] {
-    const running = new Set([...this.live.values()].map((live) => live.id));
-    const stale = Object.entries(this.records()).filter(
-      ([id, { task }]) => !keep.includes(task) && !running.has(id),
-    );
+  reap(): string[] {
+    const stale = Object.entries(this.records()).filter(([, { task }]) => !this.live.has(task));
     const byTask = new Map<string, [string, Trace][]>();
     for (const entry of stale) {
       const { task } = entry[1];
@@ -371,14 +377,16 @@ export class SandboxCells {
       ).then(() => {
         if (this.live.get(task) === live) this.live.delete(task);
       });
-      if (!this.live.has(task)) this.live.set(task, live);
+      this.live.set(task, live);
     }
     return [...byTask.keys()];
   }
 
-  /** Tries again to remove what could not be removed; for a timer. */
-  sweep(): void {
-    this.reap([...this.live.keys()]);
+  /** Sandboxes of deleted tasks that are still there: no transcript is left to say so in. */
+  left(): string[] {
+    return Object.entries(this.records())
+      .filter(([, { task }]) => !this.exists(task))
+      .map(([id, { backend }]) => `${backend}: anchi-task-${id}`);
   }
 
   /** Says once per sandbox that it is still there. */
@@ -458,13 +466,17 @@ export class SandboxCells {
 
   /**
    * The save after which the sandbox is removed, so nothing older counts: neither an earlier
-   * checkpoint nor one still running, since the sandbox may have written files after it.
+   * checkpoint nor one still running, since the sandbox may have written files after it. The
+   * files of a deleted task are not wanted, also when it is deleted during the save.
    */
   private async finalSave(task: string, box: Box): Promise<void> {
     await box.saving?.catch(() => {});
+    if (!this.exists(task)) return;
     try {
       await this.save(task, box);
+      if (!this.exists(task)) rmSync(this.home(task), { force: true });
     } catch (err) {
+      if (!this.exists(task)) return;
       const reason = (err as Error).message;
       if (await box.backend.exists(box.id).catch(() => true)) {
         this.log(`the home of ${task} was not saved, sandbox ${box.id} is kept: ${reason}`);
@@ -539,13 +551,19 @@ export class SandboxCells {
     await this.save(task, live);
   }
 
-  /** Deletes the homes of tasks that no longer exist, and the sandboxes kept for them. */
-  prune(exists: (task: string) => boolean): void {
-    for (const [id, trace] of Object.entries(this.records()))
-      if (!exists(trace.task) && !this.live.has(trace.task))
-        void this.retire(id, { ...trace, unsaved: false }).catch((err: Error) =>
-          this.log(`sandbox ${id} not removed: ${err.message}`),
-        );
+  /**
+   * Deletes the homes of tasks that no longer exist, and the sandboxes kept for them. Resolves
+   * when those sandboxes are gone or could not be removed; `left` tells which.
+   */
+  async prune(): Promise<void> {
+    this.pruneHomes();
+    this.reap();
+    await Promise.all(
+      [...this.live].filter(([task]) => !this.exists(task)).map(([, live]) => live.closed),
+    );
+  }
+
+  private pruneHomes(): void {
     let names: string[] = [];
     try {
       names = readdirSync(this.opts.paths.homes);
@@ -554,7 +572,7 @@ export class SandboxCells {
     }
     for (const name of names) {
       const task = name.split('.')[0]!;
-      if (!exists(task) && !this.live.has(task))
+      if (!this.exists(task) && !this.live.has(task))
         rmSync(join(this.opts.paths.homes, name), { force: true });
     }
   }
@@ -661,17 +679,27 @@ type Connector = (typeof PROXY_CONNECTORS)[number];
 /** Registers sandboxes with the services over their control socket. */
 export function hostRegistrar(client: Pick<ControlClient, 'call'>): SandboxRegistrar {
   return {
-    register: (cell) =>
-      client.call({
-        op: 'sandbox.register',
-        task: cell.task,
-        agent: cell.agent,
-        runtime: cell.runtime === 'codex' ? 'codex' : 'claude',
-        connectors: cell.connectors as Connector[],
-        ask: cell.ask as Connector[],
-        high_risk_disabled: cell.highRiskDisabled ?? [],
-        egress: cell.egress ?? null,
-      }) as ReturnType<SandboxRegistrar['register']>,
+    register: async (cell) => {
+      const register = () =>
+        client.call({
+          op: 'sandbox.register',
+          task: cell.task,
+          agent: cell.agent,
+          runtime: cell.runtime === 'codex' ? 'codex' : 'claude',
+          connectors: cell.connectors as Connector[],
+          ask: cell.ask as Connector[],
+          high_risk_disabled: cell.highRiskDisabled ?? [],
+          egress: cell.egress ?? null,
+        }) as ReturnType<SandboxRegistrar['register']>;
+      try {
+        return await register();
+      } catch (err) {
+        // Left by an unregister that failed: this daemon runs one sandbox per task at a time.
+        if (!(err as Error).message.includes('SANDBOX_EXISTS')) throw err;
+        await client.call({ op: 'sandbox.unregister', task: cell.task });
+        return register();
+      }
+    },
     unregister: async (task) => void (await client.call({ op: 'sandbox.unregister', task })),
   };
 }

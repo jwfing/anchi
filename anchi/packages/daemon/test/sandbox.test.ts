@@ -30,7 +30,7 @@ import {
   sandboxEnvironment,
   SbxBackend,
 } from '../src/sandbox.ts';
-import { SandboxCells, sandboxSettings } from '../src/sandbox-cells.ts';
+import { hostRegistrar, SandboxCells, sandboxSettings } from '../src/sandbox-cells.ts';
 import { InstaboxBackend } from '../src/sandbox-instabox.ts';
 import { downloadParts, sandboxTools, ToolCache } from '../src/sandbox-tools.ts';
 
@@ -54,6 +54,7 @@ class LocalBackend implements SandboxBackend {
   failDestroy = false;
   failSave = false;
   slowSave = '';
+  slowRestore = false;
   gone = false;
   constructor(
     private readonly dir: string,
@@ -81,7 +82,10 @@ class LocalBackend implements SandboxBackend {
       if (this.slowSave) return spawn('sh', ['-c', this.slowSave]);
       if (this.failSave) return spawn('sh', ['-c', 'echo part; exit 2']);
     }
-    if (line.includes('tar -xz')) this.calls.push('restore');
+    if (line.includes('tar -xz')) {
+      this.calls.push('restore');
+      if (this.slowRestore) return spawn('sh', ['-c', 'cat >/dev/null; sleep 1']);
+    }
     // macOS's tar has no --sparse.
     const own = args.map((a) =>
       a.replaceAll('/home/agent', this.home(id)).replace(' --sparse', ''),
@@ -106,6 +110,7 @@ describe('cells in sandboxes', () => {
   let guest: Guest;
   let cells: SandboxCells;
   let notices: string[];
+  let deleted: Set<string>;
   const paths = () => hostPaths({ root: dir } as Parameters<typeof hostPaths>[0]);
 
   const make = () =>
@@ -115,6 +120,7 @@ describe('cells in sandboxes', () => {
       runnerDir: join(dir, 'runner'),
       backends: { sbx: backend },
       saveTimeoutMs: 5000,
+      exists: (task) => !deleted.has(task),
       notice: (task, text) => void notices.push(`${task}: ${text}`),
       registrar: {
         register: async () => {
@@ -146,6 +152,7 @@ describe('cells in sandboxes', () => {
     await new Promise<void>((resolve) => proxy.listen(join(dir, 'host.sock'), resolve));
     calls = [];
     notices = [];
+    deleted = new Set();
     backend = new LocalBackend(join(dir, 'boxes'), calls);
     cells = make();
     guest = new Guest({
@@ -206,7 +213,8 @@ describe('cells in sandboxes', () => {
     again.close();
     other.close();
     await Promise.all([again.exited(), other.exited()]);
-    cells.prune((task) => task === 'dev');
+    deleted.add('other');
+    await cells.prune();
     expect(readdirSync(join(dir, 'host/homes'))).toEqual(['dev.tgz']);
   });
 
@@ -251,8 +259,9 @@ describe('cells in sandboxes', () => {
     again.close();
     await again.exited();
     calls.length = 0;
-    cells.prune(() => false);
-    await expect.poll(() => readFileSync(join(dir, 'host/sandboxes.json'), 'utf8')).toBe('{}');
+    deleted.add('dev');
+    await cells.prune();
+    expect(readFileSync(join(dir, 'host/sandboxes.json'), 'utf8')).toBe('{}');
     expect(calls).toEqual(['destroy']);
   });
 
@@ -350,14 +359,14 @@ describe('cells in sandboxes', () => {
     backend.failDestroy = true;
     session.close();
     await session.exited();
-    cells.sweep();
+    cells.reap();
     await expect.poll(() => calls.filter((c) => c === 'destroy')).toHaveLength(2);
     await expect.poll(async () => (await guest.listCells()).length).toBe(0);
     expect(notices).toEqual([expect.stringMatching(/^dev: .*could not be removed/)]);
     backend.failDestroy = false;
     const other = new CellSession('other', start({ task: 'other' }));
     await other.ready;
-    cells.sweep();
+    cells.reap();
     await expect
       .poll(() => readFileSync(join(dir, 'host/sandboxes.json'), 'utf8'))
       .not.toContain('"dev"');
@@ -376,9 +385,9 @@ describe('cells in sandboxes', () => {
     backend.failSave = false;
     calls.length = 0;
     const again = new CellSession('dev', start());
-    cells.sweep();
+    cells.reap();
     await expect.poll(() => calls).toContain('save');
-    cells.sweep();
+    cells.reap();
     await again.ready;
     expect(calls).toEqual(['save', 'destroy', 'register', 'create', 'restore', 'runner']);
     again.close();
@@ -396,6 +405,46 @@ describe('cells in sandboxes', () => {
       .toEqual([expect.stringMatching(/^dev: .*could not be removed/)]);
     session.close();
     await session.exited();
+  });
+
+  it('removes the sandbox of a task that is deleted during its last save', async () => {
+    const session = new CellSession('dev', start());
+    await session.ready;
+    backend.slowSave = 'echo part; exec sleep 60';
+    session.close();
+    await expect.poll(() => calls).toContain('save');
+    deleted.add('dev');
+    await cells.prune();
+    expect(calls.slice(3)).toEqual(['unregister', 'save', 'destroy']);
+    expect(cells.left()).toEqual([]);
+    expect(readdirSync(join(dir, 'host/homes'))).toEqual([]);
+  });
+
+  it('lists the sandbox of a deleted task until it can be removed', async () => {
+    const session = new CellSession('dev', start());
+    await session.ready;
+    backend.failDestroy = true;
+    session.close();
+    await session.exited();
+    deleted.add('dev');
+    await cells.prune();
+    expect(cells.left()).toEqual([`sbx: anchi-task-${boxes()[0]}`]);
+    backend.failDestroy = false;
+    calls.length = 0;
+    cells.reap();
+    await expect.poll(() => cells.left()).toEqual([]);
+    expect(calls).toEqual(['destroy']);
+  });
+
+  it('stops a cell that is still starting', async () => {
+    backend.slowRestore = true;
+    writeFileSync(join(mkdirSync(join(dir, 'host/homes'), { recursive: true })!, 'dev.tgz'), 'x');
+    const session = new CellSession('dev', start());
+    session.ready.catch(() => {});
+    await expect.poll(() => calls).toContain('restore');
+    await cells.stop('dev');
+    expect(calls).not.toContain('runner');
+    expect(calls).toContain('destroy');
   });
 
   it('goes on without a sandbox that is gone', async () => {
@@ -592,6 +641,19 @@ describe('the sbx backend', () => {
     await expect(new SbxBackend(bin).destroy('dev')).rejects.toThrow('SANDBOX_REMOVE_FAILED');
     await new SbxBackend(bin).destroy('gone');
   });
+});
+
+it('replaces a registration that an earlier sandbox of the task left', async () => {
+  const ops: string[] = [];
+  const registrar = hostRegistrar({
+    call: async (r: { op: string }) => {
+      ops.push(r.op);
+      if (ops.length === 1) throw new Error('SANDBOX_EXISTS');
+      return { socket: '/s', identifiers: {} };
+    },
+  } as never);
+  expect((await registrar.register(cell as never)).socket).toBe('/s');
+  expect(ops).toEqual(['sandbox.register', 'sandbox.unregister', 'sandbox.register']);
 });
 
 describe('commands that do not end', () => {

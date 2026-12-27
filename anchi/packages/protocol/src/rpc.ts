@@ -711,6 +711,8 @@ export interface DaemonStatus {
    * (scripts/anchi, scripts/remote.sh). Optional for clients connected to an older daemon.
    */
   install?: 'release' | 'source';
+  /** Sandboxes of deleted tasks not removed yet; the daemon keeps trying. */
+  sandboxesLeft?: string[];
 }
 
 /** Request methods: name → [params, result]. */
@@ -756,7 +758,8 @@ export interface Methods {
   /** The task's delegation tree, root first, in creation order. */
   'tasks.tree': [{ taskId: string }, TaskRow[]];
   /** Deletes a finished task, its delegated tasks and their events. */
-  'tasks.delete': [{ taskId: string }, { deleted: number }];
+  /** `sandboxesLeft`: sandboxes of deleted tasks not removed yet; the daemon keeps trying. */
+  'tasks.delete': [{ taskId: string }, { deleted: number; sandboxesLeft?: string[] }];
   'tasks.get': [{ taskId: string }, TaskRow];
   /** Follow-up turn in the same task (and cell, while it is alive). */
   'tasks.send': [{ taskId: string; text: string }, TaskRow];
