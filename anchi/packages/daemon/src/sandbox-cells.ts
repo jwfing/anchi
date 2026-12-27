@@ -353,8 +353,10 @@ export class SandboxCells {
    * background; a task that continues meanwhile waits for its own. Those of a live task are its
    * own to remove. Also run by a timer, for what could not be removed before.
    */
-  reap(): string[] {
-    const stale = Object.entries(this.records()).filter(([, { task }]) => !this.live.has(task));
+  reap(keep: string[] = []): string[] {
+    const stale = Object.entries(this.records()).filter(
+      ([, { task }]) => !this.live.has(task) && !keep.includes(task),
+    );
     const byTask = new Map<string, [string, Trace][]>();
     for (const entry of stale) {
       const { task } = entry[1];
@@ -471,10 +473,10 @@ export class SandboxCells {
    */
   private async finalSave(task: string, box: Box): Promise<void> {
     await box.saving?.catch(() => {});
-    if (!this.exists(task)) return;
+    if (!this.exists(task)) return this.dropHome(task);
     try {
       await this.save(task, box);
-      if (!this.exists(task)) rmSync(this.home(task), { force: true });
+      if (!this.exists(task)) this.dropHome(task);
     } catch (err) {
       if (!this.exists(task)) return;
       const reason = (err as Error).message;
@@ -563,6 +565,15 @@ export class SandboxCells {
     );
   }
 
+  /** Never throws: a file that stays must not keep a sandbox, or end the daemon. */
+  private dropHome(name: string, file = this.home(name)): void {
+    try {
+      rmSync(file, { force: true });
+    } catch (err) {
+      this.log(`the saved home ${name} was not deleted: ${(err as Error).message}`);
+    }
+  }
+
   private pruneHomes(): void {
     let names: string[] = [];
     try {
@@ -573,7 +584,7 @@ export class SandboxCells {
     for (const name of names) {
       const task = name.split('.')[0]!;
       if (!this.exists(task) && !this.live.has(task))
-        rmSync(join(this.opts.paths.homes, name), { force: true });
+        this.dropHome(name, join(this.opts.paths.homes, name));
     }
   }
 

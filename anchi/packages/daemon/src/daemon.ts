@@ -621,7 +621,9 @@ export class Daemon {
   /** Saved homes go with their tasks. */
   private pruneHomes(): Promise<void> {
     if (!(this.vm instanceof HostTransport) || !this.vm.sandboxes) return Promise.resolve();
-    return this.vm.sandboxes.prune();
+    return this.vm.sandboxes
+      .prune()
+      .catch((err: Error) => this.log(`cleaning up after deleted tasks failed: ${err.message}`));
   }
 
   /** Sandboxes of deleted tasks that are still there. */

@@ -420,6 +420,34 @@ describe('cells in sandboxes', () => {
     expect(readdirSync(join(dir, 'host/homes'))).toEqual([]);
   });
 
+  it('deletes the home a scan was saving when its task was deleted', async () => {
+    const session = new CellSession('dev', start());
+    await session.ready;
+    const scan = guest.scan('dev').catch(() => {});
+    deleted.add('dev');
+    session.close();
+    await Promise.all([scan, cells.prune(), session.exited()]);
+    expect(readdirSync(join(dir, 'host/homes'))).toEqual([]);
+  });
+
+  it('goes on when a home cannot be deleted', async () => {
+    // A directory: rm refuses it without `recursive`, for every user.
+    mkdirSync(join(dir, 'host/homes/old.tgz'), { recursive: true });
+    writeFileSync(join(dir, 'host/homes/other.tgz'), 'x');
+    deleted.add('old').add('other');
+    await cells.prune();
+    expect(readdirSync(join(dir, 'host/homes'))).toEqual(['old.tgz']);
+  });
+
+  it('keeps the sandboxes it is told to when it reaps', async () => {
+    writeFileSync(
+      join(dir, 'host/sandboxes.json'),
+      JSON.stringify({ 'dev-1': { task: 'dev', backend: 'sbx', unsaved: false } }),
+    );
+    expect(await guest.reap(['dev'])).toEqual([]);
+    expect(await guest.reap()).toEqual(['dev']);
+  });
+
   it('lists the sandbox of a deleted task until it can be removed', async () => {
     const session = new CellSession('dev', start());
     await session.ready;

@@ -177,7 +177,7 @@ export async function hostExec(
     if (command === 'anchi-cell') {
       if (second === 'version') return ok(await call({ op: 'version' }));
       if (second === 'list') return ok({ cells: sandboxes?.list() ?? [] });
-      if (second === 'reap') return ok({ reaped: sandboxes?.reap() ?? [] });
+      if (second === 'reap') return ok({ reaped: sandboxes?.reap(args.slice(2)) ?? [] });
       if (sandboxes && third) {
         if (second === 'stop') return ok((await sandboxes.stop(third)) ?? { stopped: third });
         if (second === 'audit') return ok(sandboxes.audit(third));
