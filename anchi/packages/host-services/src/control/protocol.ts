@@ -20,6 +20,9 @@ export const PROXY_CONNECTORS = [
   'discord',
 ] as const;
 export type ProxyConnector = (typeof PROXY_CONNECTORS)[number];
+/** Runtimes a sandbox can run; the vault holds one credential for each. */
+export const SANDBOX_RUNTIMES = ['claude', 'codex'] as const;
+export type SandboxRuntime = (typeof SANDBOX_RUNTIMES)[number];
 export const APPROVAL_ID = /^[0-9a-f]{16}$/;
 /** Largest request line the control socket reads. */
 export const CONTROL_MAX = 64 * 1024;
@@ -40,8 +43,43 @@ export const registerSchema = z.strictObject({
   listen_port: z.number().int().min(1024).max(65535),
 });
 
+export const registerSandboxSchema = z.strictObject({
+  op: z.literal('sandbox.register'),
+  token,
+  task: z.string().regex(NAME),
+  agent: z.string().regex(NAME),
+  runtime: z.enum(SANDBOX_RUNTIMES),
+  connectors: z.array(connector).max(PROXY_CONNECTORS.length),
+  ask: z.array(connector).max(PROXY_CONNECTORS.length).default([]),
+  high_risk_disabled: z
+    .array(z.string().regex(/^[a-z0-9-]{1,40}$/))
+    .max(30)
+    .default([]),
+  egress: z.array(z.string().regex(EGRESS_PATTERN)).max(100).nullable().default(null),
+});
+
 export const requestSchema = z.discriminatedUnion('op', [
   registerSchema,
+  registerSandboxSchema,
+  z.strictObject({ op: z.literal('sandbox.unregister'), token, task: z.string().regex(NAME) }),
+  z.strictObject({ op: z.literal('runtimes.status'), token }),
+  z.strictObject({
+    op: z.literal('runtimes.importClaude'),
+    token,
+    value: z.string().min(1).max(500),
+    expires_at: z.number().positive().optional(),
+  }),
+  z.strictObject({
+    op: z.literal('runtimes.importCodex'),
+    token,
+    access_token: z.string().min(1).max(16_000),
+    account_id: z.string().min(1).max(128),
+  }),
+  z.strictObject({
+    op: z.literal('runtimes.remove'),
+    token,
+    runtime: z.enum(SANDBOX_RUNTIMES),
+  }),
   z.strictObject({ op: z.literal('unregister'), token }),
   z.strictObject({ op: z.literal('list'), token }),
   z.strictObject({ op: z.literal('version'), token }),

@@ -4,10 +4,18 @@ import {
   type Server,
   type ServerResponse,
 } from 'node:http';
+import { randomBytes } from 'node:crypto';
+import { chmodSync, mkdirSync, rmSync } from 'node:fs';
 import { connect, type Socket } from 'node:net';
+import { join } from 'node:path';
 import { Transform } from 'node:stream';
 import { createSecureContext, TLSSocket } from 'node:tls';
-import { ControlError, type ProxyConnector } from '../control/protocol.ts';
+import {
+  ControlError,
+  type ProxyConnector,
+  SANDBOX_RUNTIMES,
+  type SandboxRuntime,
+} from '../control/protocol.ts';
 import type { CredentialStore } from '../credentials/store.ts';
 import { awsChunkResigner, type ChunkResigner } from '../sigv4/chunked.ts';
 import { apply, type Credential } from '../rules/apply.ts';
@@ -43,9 +51,18 @@ const HEAD_MAX = 64 * 1024;
 const CREDENTIAL_TTL_MS = 60_000;
 const CREDENTIAL_ALERTS_MAX = 20;
 export const PRINCIPAL = 'host';
+export const SANDBOXES_MAX = 32;
+/** Each new host costs a signed certificate, so one sandbox cannot ask for them without end. */
+export const SANDBOX_HOSTS_MAX = 500;
 
-/** The one principal of a host placement: the user's sessions, with the latest registration. */
+/** Who a connection belongs to: the user's sessions (`host`), or one task's sandbox. */
 export interface Principal {
+  task: string;
+  agent: string;
+  /** Everything a sandbox sends is terminated and decided; the user's own traffic is tunnelled. */
+  sandbox: boolean;
+  /** Set when its registration ends: nothing more is decided in its favour. */
+  removed: boolean;
   grants: ReadonlySet<string>;
   ask: ReadonlySet<string>;
   highRiskDisabled: ReadonlySet<string>;
@@ -64,7 +81,31 @@ export interface Registration {
   listen_port: number;
 }
 
+export interface SandboxRegistration {
+  task: string;
+  agent: string;
+  runtime: SandboxRuntime;
+  connectors: ProxyConnector[];
+  ask: string[];
+  high_risk_disabled: string[];
+  egress: string[] | null;
+}
+
+/** What a listener's connections act as; the listener decides it, never the client. */
+interface Session {
+  principal: Principal | null;
+}
+
+interface Sandbox extends Session {
+  principal: Principal;
+  server: Server;
+  path: string;
+  sockets: Set<Socket>;
+  hosts: Set<string>;
+}
+
 interface Target {
+  session: Session;
   host: string;
   port: number;
   tls: boolean;
@@ -78,9 +119,14 @@ type Refusal = { status: number; body: Buffer; headers: Headers };
  * request by request as the Python proxy's `handle` did; every other CONNECT is an opaque
  * tunnel, still subject to the egress list and the public-address check by name, so the
  * runtimes' own model traffic passes untouched.
+ *
+ * A task's sandbox gets a listener of its own, a Unix socket only the daemon's relay for that
+ * sandbox connects to. Its traffic is all terminated, as a cell's is, and its runtime's
+ * credential is injected too.
  */
 export class HostProxy {
-  principal: Principal | null = null;
+  private readonly host: Session = { principal: null };
+  private readonly sandboxes = new Map<string, Sandbox>();
   listenPort: number | null = null;
   private outer?: Server;
   private readonly inner: Server;
@@ -95,6 +141,8 @@ export class HostProxy {
       credentials: CredentialStore;
       settings: () => EgressSettings;
       log: (line: string) => void;
+      /** Directory of the sandboxes' sockets; without it no sandbox can be registered. */
+      sandboxDir?: string;
       /** Tests point hosts at local servers; the real proxy resolves and checks every host. */
       network?: {
         resolve?: (host: string) => Promise<{ address: string | null; reason: string | null }>;
@@ -115,6 +163,11 @@ export class HostProxy {
     this.inner.on('clientError', (_err, socket) => socket.destroy());
   }
 
+  /** The user's sessions' registration. */
+  get principal(): Principal | null {
+    return this.host.principal;
+  }
+
   private resolve(host: string): Promise<{ address: string | null; reason: string | null }> {
     return (this.deps.network?.resolve ?? resolvePublic)(host);
   }
@@ -127,7 +180,11 @@ export class HostProxy {
 
   async register(spec: Registration): Promise<{ listen_port: number }> {
     const grants = new Set<string>(spec.connectors);
-    this.principal = {
+    const principal: Principal = {
+      task: PRINCIPAL,
+      agent: PRINCIPAL,
+      sandbox: false,
+      removed: false,
       grants,
       ask: new Set(spec.ask.filter((c) => grants.has(c))),
       highRiskDisabled: new Set(spec.high_risk_disabled),
@@ -136,6 +193,7 @@ export class HostProxy {
       credentialAlerts: new Set(),
       egressNotices: new Set(),
     };
+    this.host.principal = principal;
     if (this.listenPort !== spec.listen_port) {
       await this.stopListener();
       await this.listen(spec.listen_port);
@@ -145,31 +203,121 @@ export class HostProxy {
       task: PRINCIPAL,
       agent: PRINCIPAL,
       grants: [...grants].sort(),
-      ask: [...this.principal.ask].sort(),
-      high_risk_disabled: [...this.principal.highRiskDisabled].sort(),
-      egress: this.principal.egress ? [...this.principal.egress].sort() : null,
+      ask: [...principal.ask].sort(),
+      high_risk_disabled: [...principal.highRiskDisabled].sort(),
+      egress: principal.egress ? [...principal.egress].sort() : null,
       listen_port: spec.listen_port,
     });
     return { listen_port: spec.listen_port };
   }
 
   async unregister(): Promise<{ removed: boolean }> {
-    const removed = this.principal !== null;
-    this.principal = null;
+    const removed = this.host.principal !== null;
+    this.host.principal = null;
     await this.stopListener();
     if (removed) this.deps.audit.row({ event: 'unregister', task: PRINCIPAL });
     return { removed };
   }
 
+  /**
+   * Opens a sandbox's own listener and says where it is. The caller connects the sandbox's relay
+   * to that path and to nothing else; the path is what identifies the sandbox from then on.
+   */
+  async registerSandbox(
+    spec: SandboxRegistration,
+  ): Promise<{ socket: string; identifiers: Record<string, string> }> {
+    const dir = this.deps.sandboxDir;
+    if (!dir) throw new ControlError('SANDBOXES_UNAVAILABLE');
+    if (spec.task === PRINCIPAL) throw new ControlError('BAD_TASK');
+    if (this.sandboxes.has(spec.task)) throw new ControlError('SANDBOX_EXISTS');
+    if (this.sandboxes.size >= SANDBOXES_MAX) throw new ControlError('TOO_MANY_SANDBOXES');
+    if (!spec.ask.every((c) => (spec.connectors as string[]).includes(c)))
+      throw new ControlError('BAD_APPROVALS');
+    // Its own runtime's credential only, and only while there is one.
+    const identifiers = this.deps.credentials.runtimeIdentifiers(spec.runtime);
+    const grants = new Set<string>([...spec.connectors, spec.runtime]);
+    const path = join(dir, `${randomBytes(6).toString('hex')}.sock`);
+    const principal: Principal = {
+      task: spec.task,
+      agent: spec.agent,
+      sandbox: true,
+      removed: false,
+      grants,
+      ask: new Set(spec.ask),
+      highRiskDisabled: new Set(spec.high_risk_disabled),
+      egress: egressAllowlist(spec.egress, grants),
+      ownCredentials: false,
+      credentialAlerts: new Set(),
+      egressNotices: new Set(),
+    };
+    const sockets = new Set<Socket>();
+    const sandbox: Sandbox = { principal, path, sockets, hosts: new Set(), server: null as never };
+    sandbox.server = this.createListener(sandbox);
+    sandbox.server.on('connection', (socket: Socket) => {
+      sockets.add(socket);
+      socket.on('close', () => sockets.delete(socket));
+    });
+    // Reserved before the first await, so a second registration cannot take the same task.
+    this.sandboxes.set(spec.task, sandbox);
+    try {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      await new Promise<void>((resolve, reject) => {
+        sandbox.server.once('error', reject);
+        sandbox.server.listen(path, resolve);
+      });
+      chmodSync(path, 0o600);
+    } catch (err) {
+      this.sandboxes.delete(spec.task);
+      this.deps.log(`sandbox listener: ${(err as Error).message}`);
+      throw new ControlError('LISTEN_FAILED');
+    }
+    this.deps.audit.row({
+      event: 'register',
+      task: spec.task,
+      agent: spec.agent,
+      grants: [...grants].sort(),
+      ask: [...principal.ask].sort(),
+      high_risk_disabled: [...principal.highRiskDisabled].sort(),
+      egress: principal.egress ? [...principal.egress].sort() : null,
+    });
+    return { socket: path, identifiers };
+  }
+
+  /** Ends a sandbox's access at once: open connections, held writes and the listener. */
+  async unregisterSandbox(task: string): Promise<{ removed: boolean }> {
+    const sandbox = this.sandboxes.get(task);
+    if (!sandbox) return { removed: false };
+    this.sandboxes.delete(task);
+    sandbox.principal.removed = true;
+    this.deps.approvals.drop(task);
+    for (const socket of sandbox.sockets) socket.destroy();
+    await new Promise<void>((resolve) => sandbox.server.close(() => resolve()));
+    rmSync(sandbox.path, { force: true });
+    this.deps.audit.row({ event: 'unregister', task, agent: sandbox.principal.agent });
+    return { removed: true };
+  }
+
+  listSandboxes(): { task: string; agent: string }[] {
+    return [...this.sandboxes.values()].map(({ principal: { task, agent } }) => ({ task, agent }));
+  }
+
+  private createListener(session: Session): Server {
+    const server = createHttpServer(
+      { maxHeaderSize: HEAD_MAX },
+      (req, res) => void this.onRequest(req, res, session),
+    );
+    server.on(
+      'connect',
+      (req, socket, head) => void this.onConnect(session, req, socket as Socket, head),
+    );
+    server.on('upgrade', (_req, socket) => socket.destroy());
+    server.on('clientError', (_err, socket) => socket.destroy());
+    return server;
+  }
+
   private listen(port: number): Promise<void> {
     return new Promise((resolve, reject) => {
-      const server = createHttpServer(
-        { maxHeaderSize: HEAD_MAX },
-        (req, res) => void this.onRequest(req, res),
-      );
-      server.on('connect', (req, socket, head) => void this.onConnect(req, socket as Socket, head));
-      server.on('upgrade', (_req, socket) => socket.destroy());
-      server.on('clientError', (_err, socket) => socket.destroy());
+      const server = this.createListener(this.host);
       server.once('error', (err: NodeJS.ErrnoException) => {
         reject(new ControlError(err.code === 'EADDRINUSE' ? 'PORT_IN_USE' : 'LISTEN_FAILED'));
       });
@@ -191,6 +339,7 @@ export class HostProxy {
   }
 
   async stop(): Promise<void> {
+    await Promise.all([...this.sandboxes.keys()].map((task) => this.unregisterSandbox(task)));
     await this.stopListener();
     this.inner.closeAllConnections();
   }
@@ -204,9 +353,14 @@ export class HostProxy {
     );
   }
 
-  private async onConnect(req: IncomingMessage, socket: Socket, head: Buffer): Promise<void> {
+  private async onConnect(
+    session: Session,
+    req: IncomingMessage,
+    socket: Socket,
+    head: Buffer,
+  ): Promise<void> {
     socket.on('error', () => {});
-    const principal = this.principal;
+    const principal = session.principal;
     const [rawHost, rawPort] = (req.url ?? '').split(':');
     const host = (rawHost ?? '').toLowerCase().replace(/\.+$/, '');
     const port = Number(rawPort || 443);
@@ -217,16 +371,23 @@ export class HostProxy {
       this.deps.audit.row({
         decision: 'egress-denied',
         host: host.slice(0, 200),
-        task: PRINCIPAL,
-        agent: PRINCIPAL,
+        task: principal.task,
+        agent: principal.agent,
       });
       this.noteEgressDenied(principal, host);
       return this.refuseConnect(socket, 403, `${host} is not in the egress list`);
     }
     const rule = findRule(host);
-    const terminate =
-      rule !== null && rule.grant !== null && principal.grants.has(rule.grant) && port === 443;
-    if (!terminate) return this.tunnel(socket, head, host, port);
+    if (principal.sandbox) {
+      // Nothing of a sandbox leaves unread, so only what can be read is accepted.
+      if (port !== 443)
+        return this.refuseConnect(socket, 403, 'only HTTPS on port 443 leaves a sandbox');
+      const { hosts } = this.sandboxes.get(principal.task)!;
+      if (!hosts.has(host) && hosts.size >= SANDBOX_HOSTS_MAX)
+        return this.refuseConnect(socket, 403, 'too many different hosts');
+      hosts.add(host);
+    } else if (!rule?.grant || !principal.grants.has(rule.grant) || port !== 443)
+      return this.tunnel(principal, socket, head, host, port);
     let leaf: { cert: string; key: string };
     try {
       leaf = await this.deps.ca.leaf(host);
@@ -234,6 +395,7 @@ export class HostProxy {
       this.deps.log(`certificate for ${host}: ${(err as Error).message}`);
       return this.refuseConnect(socket, 502, 'no certificate for this host');
     }
+    if (principal.removed || socket.destroyed) return void socket.destroy();
     socket.write('HTTP/1.1 200 Connection established\r\n\r\n');
     if (head.length) socket.unshift(head);
     const tls = new TLSSocket(socket, {
@@ -242,20 +404,26 @@ export class HostProxy {
       ALPNProtocols: ['http/1.1'],
     });
     tls.on('error', () => {});
-    this.targets.set(tls, { host, port, tls: true });
+    this.targets.set(tls, { session, host, port, tls: true });
     this.inner.emit('connection', tls);
   }
 
   /** Bytes both ways to the checked address; nothing inside is read. */
-  private async tunnel(socket: Socket, head: Buffer, host: string, port: number): Promise<void> {
+  private async tunnel(
+    principal: Principal,
+    socket: Socket,
+    head: Buffer,
+    host: string,
+    port: number,
+  ): Promise<void> {
     const { address, reason } = await this.resolve(host);
     if (!address) {
       this.deps.audit.row({
         decision: 'blocked-destination',
         host: host.slice(0, 200),
         reason,
-        task: PRINCIPAL,
-        agent: PRINCIPAL,
+        task: principal.task,
+        agent: principal.agent,
       });
       return this.refuseConnect(socket, 502, reason ?? 'no address');
     }
@@ -270,8 +438,8 @@ export class HostProxy {
         host: host.slice(0, 200),
         port,
         decision: 'pass',
-        task: PRINCIPAL,
-        agent: PRINCIPAL,
+        task: principal.task,
+        agent: principal.agent,
       });
       socket.write('HTTP/1.1 200 Connection established\r\n\r\n');
       if (head.length) upstream.write(head);
@@ -298,11 +466,15 @@ export class HostProxy {
     res.end(refusal.body);
   }
 
-  private async onRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  private async onRequest(
+    req: IncomingMessage,
+    res: ServerResponse,
+    session?: Session,
+  ): Promise<void> {
     req.on('error', () => {});
     res.on('error', () => {});
     try {
-      await this.serve(req, res);
+      await this.serve(req, res, session);
     } catch (err) {
       this.deps.log(`request failed: ${(err as Error).message}`);
       if (!res.headersSent)
@@ -315,10 +487,14 @@ export class HostProxy {
     }
   }
 
-  private async serve(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const principal = this.principal;
-    if (!principal) return this.respond(res, plain(403, 'no session is registered'));
+  private async serve(
+    req: IncomingMessage,
+    res: ServerResponse,
+    listener?: Session,
+  ): Promise<void> {
     const target = this.targets.get(req.socket as Socket);
+    const principal = (target?.session ?? listener)?.principal;
+    if (!principal) return this.respond(res, plain(403, 'no session is registered'));
     let host: string;
     let port: number;
     let tls: boolean;
@@ -377,6 +553,8 @@ export class HostProxy {
     const verdict = await this.handle(principal, {
       method,
       host,
+      port,
+      tls,
       path,
       headers,
       body,
@@ -384,7 +562,15 @@ export class HostProxy {
       streamed: false,
     });
     if ('refusal' in verdict) return this.respond(res, verdict.refusal);
-    await this.forward(res, { host, port, tls, method, path, headers: verdict.headers, body });
+    await this.forward(principal, res, {
+      host,
+      port,
+      tls,
+      method,
+      path,
+      headers: verdict.headers,
+      body,
+    });
   }
 
   /**
@@ -396,6 +582,8 @@ export class HostProxy {
     r: {
       method: string;
       host: string;
+      port: number;
+      tls: boolean;
       path: string;
       headers: Headers;
       body: Buffer;
@@ -416,8 +604,8 @@ export class HostProxy {
     const cleanPath = r.path.split('?', 1)[0]!;
     const d = decide(r.method, r.host, r.path, r.headers, r.body, principal.grants);
     const entry: Record<string, unknown> = {
-      task: PRINCIPAL,
-      agent: PRINCIPAL,
+      task: principal.task,
+      agent: principal.agent,
       method: r.method,
       host: r.host,
       path: cleanPath.slice(0, 500),
@@ -448,6 +636,11 @@ export class HostProxy {
       audit.row(entry);
       return { headers: r.headers, decision: d, resigner: null, entry };
     }
+    if (!r.tls || r.port !== 443) {
+      entry.decision = 'deny:not-https';
+      audit.row(entry);
+      return { refusal: plain(403, `credentials for ${r.host} are sent over HTTPS only`) };
+    }
     const rule = d.rule!;
     if (r.streamed && !r.push && !(rule.kind === 'aws_sigv4' && (d.op ?? '').startsWith('s3:'))) {
       entry.decision = 'pass:streamed';
@@ -474,8 +667,8 @@ export class HostProxy {
     ) {
       entry.risk = risk ? risk[0] : null;
       const outcome = await this.deps.approvals.ask({
-        task: PRINCIPAL,
-        agent: PRINCIPAL,
+        task: principal.task,
+        agent: principal.agent,
         connector: rule.grant ?? '',
         operation: String(d.op ?? ''),
         host: r.host,
@@ -493,6 +686,11 @@ export class HostProxy {
           ),
         };
       }
+    }
+    if (principal.removed) {
+      entry.decision = 'deny:unregistered';
+      audit.row(entry);
+      return { refusal: plain(403, 'no session is registered') };
     }
     let credential: Credential;
     try {
@@ -527,6 +725,7 @@ export class HostProxy {
 
   /** Opens the upstream connection to the checked address and relays the response. */
   private async forward(
+    principal: Principal,
     res: ServerResponse,
     r: {
       host: string;
@@ -544,8 +743,8 @@ export class HostProxy {
         decision: 'blocked-destination',
         host: r.host.slice(0, 200),
         reason,
-        task: PRINCIPAL,
-        agent: PRINCIPAL,
+        task: principal.task,
+        agent: principal.agent,
       });
       return this.respond(res, plain(502, reason ?? 'no address'));
     }
@@ -567,8 +766,8 @@ export class HostProxy {
         decision: 'upstream-error',
         host: r.host.slice(0, 200),
         reason: String((err as Error).message).slice(0, 200),
-        task: PRINCIPAL,
-        agent: PRINCIPAL,
+        task: principal.task,
+        agent: principal.agent,
       });
       return this.respond(res, plain(502, `upstream error: ${(err as Error).message}`));
     }
@@ -637,7 +836,7 @@ export class HostProxy {
         }),
       );
     }
-    await this.forward(res, { ...r, headers: verdict.headers, body });
+    await this.forward(principal, res, { ...r, headers: verdict.headers, body });
   }
 
   /**
@@ -672,7 +871,12 @@ export class HostProxy {
     const entry = verdict.entry;
     if (verdict.decision.action !== 'inject') {
       // Not granted: the push leaves as the session sent it.
-      return this.forward(res, { ...r, method: 'POST', headers: verdict.headers, body: req });
+      return this.forward(principal, res, {
+        ...r,
+        method: 'POST',
+        headers: verdict.headers,
+        body: req,
+      });
     }
     let buffered = Buffer.alloc(0);
     let parsed: [RefUpdate[], Set<string>] | null = null;
@@ -705,8 +909,8 @@ export class HostProxy {
     });
     const row = (updates: RefUpdate[], decision: string, extra: Record<string, unknown> = {}) => ({
       event: 'push',
-      task: PRINCIPAL,
-      agent: PRINCIPAL,
+      task: principal.task,
+      agent: principal.agent,
       host: r.host,
       path: entry.path,
       op: `git push: ${updates
@@ -721,7 +925,7 @@ export class HostProxy {
       this.deps.audit.row(row(updates, 'deny', { risk: risk[0], reason: reason.slice(0, 200) }));
       this.deps.approvals.broadcast({
         type: 'notice',
-        task: PRINCIPAL,
+        task: principal.task,
         text: `⛔ git push refused: ${row(updates, 'deny').op.slice(10) || 'unreadable ref updates'} (${reason})`.slice(
           0,
           500,
@@ -758,17 +962,24 @@ export class HostProxy {
       req.pipe(body);
       req.resume();
     }
-    await this.forward(res, { ...r, method: 'POST', headers: verdict.headers, body });
+    await this.forward(principal, res, { ...r, method: 'POST', headers: verdict.headers, body });
   }
 
   // ── credentials, verification, notices ───────────────────
+
+  /** Drops a cached credential after the stored one changed. */
+  forget(grant: string): void {
+    this.cache.delete(grant);
+  }
 
   private credential(grant: string): Credential {
     const hit = this.cache.get(grant);
     if (hit && hit.until > Date.now()) return hit.value;
     let value: Record<string, unknown>;
     try {
-      value = this.deps.credentials.egressCredential(grant);
+      value = RUNTIME_GRANTS.has(grant)
+        ? this.deps.credentials.runtimeCredential(grant as SandboxRuntime)
+        : this.deps.credentials.egressCredential(grant);
     } catch (err) {
       throw new Error(
         err instanceof VaultError || err instanceof ControlError
@@ -837,8 +1048,8 @@ export class HostProxy {
     principal.credentialAlerts.add(host);
     this.deps.approvals.broadcast({
       type: 'credential',
-      task: PRINCIPAL,
-      agent: PRINCIPAL,
+      task: principal.task,
+      agent: principal.agent,
       method: String(entry.method),
       host: host.slice(0, 200),
       path: String(entry.path).slice(0, 200),
@@ -851,11 +1062,17 @@ export class HostProxy {
     principal.egressNotices.add(host);
     this.deps.approvals.broadcast({
       type: 'notice',
-      task: PRINCIPAL,
-      text: `⛔ ${host.slice(0, 200)} is not in the egress list; the connection was refused. To allow it, add it to egress in ~/.anchi/host/profile.json`,
+      task: principal.task,
+      text: `⛔ ${host.slice(0, 200)} is not in the egress list; the connection was refused. ${
+        principal.sandbox
+          ? `To allow it, add it to ${principal.agent}'s egress list`
+          : 'To allow it, add it to egress in ~/.anchi/host/profile.json'
+      }`,
     });
   }
 }
+
+const RUNTIME_GRANTS: ReadonlySet<string> = new Set(SANDBOX_RUNTIMES);
 
 function plain(status: number, text: string): Refusal {
   return {

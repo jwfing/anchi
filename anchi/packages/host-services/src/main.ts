@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { ControlServer } from './control/server.ts';
 import { type HostServicesPaths, hostServicesPaths } from './paths.ts';
@@ -42,6 +42,8 @@ export class HostServices {
     for (const dir of [this.paths.state, this.paths.auth, this.paths.ca, this.paths.run]) {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
     }
+    // Sockets a crashed process left behind; their sandboxes have to be registered again.
+    rmSync(this.paths.sandboxes, { recursive: true, force: true });
     this.vault = new Vault(this.paths.auth);
     this.credentials = new CredentialStore(this.vault);
     this.settings = loadSettings(this.paths.settings);
@@ -55,16 +57,56 @@ export class HostServices {
       credentials: this.credentials,
       settings: () => this.settings,
       log: this.log,
+      sandboxDir: this.paths.sandboxes,
     });
     this.control = new ControlServer(
       this.paths.control,
       this.paths.token,
       {
         version: () => ({ runtime_version: this.version, installed_at: null }),
-        list: () => ({ cells: [] }),
+        list: () => ({ cells: this.proxy.listSandboxes() }),
         quota: () => ({}),
         register: (r) => this.proxy.register(r as Extract<ControlRequest, { op: 'register' }>),
         unregister: () => this.proxy.unregister(),
+        'sandbox.register': (r) => {
+          const {
+            op: _op,
+            token: _token,
+            ...spec
+          } = r as Extract<ControlRequest, { op: 'sandbox.register' }>;
+          return this.proxy.registerSandbox(spec);
+        },
+        'sandbox.unregister': (r) =>
+          this.proxy.unregisterSandbox(
+            (r as Extract<ControlRequest, { op: 'sandbox.unregister' }>).task,
+          ),
+        'runtimes.status': () =>
+          this.guarded(() => ({
+            claude: this.credentials.runtimeStatus('claude'),
+            codex: this.credentials.runtimeStatus('codex'),
+          })),
+        'runtimes.importClaude': (r) => {
+          const request = r as Extract<ControlRequest, { op: 'runtimes.importClaude' }>;
+          const status = this.guarded(() =>
+            this.credentials.importClaude(request.value, request.expires_at),
+          );
+          this.proxy.forget('claude');
+          return status;
+        },
+        'runtimes.importCodex': (r) => {
+          const request = r as Extract<ControlRequest, { op: 'runtimes.importCodex' }>;
+          const status = this.guarded(() =>
+            this.credentials.importCodex(request.access_token, request.account_id),
+          );
+          this.proxy.forget('codex');
+          return status;
+        },
+        'runtimes.remove': (r) => {
+          const { runtime } = r as Extract<ControlRequest, { op: 'runtimes.remove' }>;
+          const status = this.guarded(() => this.credentials.removeRuntime(runtime));
+          this.proxy.forget(runtime);
+          return status;
+        },
         'settings.set': (r) => {
           const request = r as Extract<ControlRequest, { op: 'settings.set' }>;
           let settings;

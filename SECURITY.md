@@ -218,6 +218,12 @@ confirmation and can undo. The trust zones differ from a remote server's:
   the user excludes from the sandbox, an unsandboxed retry or a Codex escalation runs the same way;
   Anchi's settings disable Claude Code's retry and `anchi host status` reports exclusions.
 
+The services process can also give a task's sandbox an identity of its own (not used by the daemon
+yet, [plan](docs/architecture/REMOTE_SANDBOX_PLAN.md)): a Unix socket per task in the 0700 state
+directory, reached only by the daemon's relay for that sandbox. The socket decides which task,
+connectors, approvals and runtime login apply. Everything a sandbox sends is terminated and
+decided, as in a cell. A credential is never added to a request without TLS.
+
 Credential isolation holds for what passes the proxy: a sandboxed command sees placeholders and
 never a stored credential. It does not hold for content, and not for a tool the runtime runs
 outside the sandbox. The vault's key, while unlocked, is in the services process's memory, and

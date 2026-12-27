@@ -14,6 +14,8 @@ export interface HostServicesPaths {
   run: string;
   control: string;
   token: string;
+  /** The sandboxes' proxy sockets, one per registered sandbox. */
+  sandboxes: string;
   settings: string;
   audit: string;
   bundle: string;
@@ -30,6 +32,7 @@ export function hostServicesPaths(root: string): HostServicesPaths {
     run: join(state, 'run'),
     control: join(state, 'run/control.sock'),
     token: join(state, 'run/control.token'),
+    sandboxes: join(state, 'run/sb'),
     settings: join(state, 'egress/settings.json'),
     audit: join(root, 'audit.jsonl'),
     bundle: join(root, 'ca-bundle.pem'),

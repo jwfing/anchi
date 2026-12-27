@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { ControlError } from '../control/protocol.ts';
+import { ControlError, type SandboxRuntime } from '../control/protocol.ts';
 import type { Vault } from '../vault/store.ts';
 import { VaultError } from '../vault/envelope.ts';
 
@@ -31,6 +31,21 @@ export const EGRESS_CONNECTORS: Record<string, string> = {
   ...Object.fromEntries(Object.entries(TOKENS).map(([c, spec]) => [c, spec.file])),
   aws: AWS_FILE,
 };
+
+/** A login shorter than this is not worth importing, or sending. */
+const IMPORT_MARGIN_S = 120;
+const SEND_MARGIN_S = 30;
+const CLAUDE_KINDS = { oauth: 'sk-ant-oat01-', api_key: 'sk-ant-api03-' } as const;
+const RUNTIME_FILES: Record<SandboxRuntime, string> = {
+  claude: 'claude.json',
+  codex: 'codex.json',
+};
+
+export interface RuntimeStatus {
+  configured: boolean;
+  kind: string | null;
+  expires_at: number | null;
+}
 
 export interface ConnectorStatus {
   connected: boolean;
@@ -157,6 +172,106 @@ export class CredentialStore {
     value.account = label;
     this.vault.write(file, value);
     return this.connectorStatus(connector);
+  }
+
+  // ── runtime logins, used by task sandboxes only ──────────
+
+  /** The files and fields of services/claude_admin.py and codex_admin.py. */
+  importClaude(token: string, expiresAt?: number): RuntimeStatus {
+    const kind = (Object.keys(CLAUDE_KINDS) as (keyof typeof CLAUDE_KINDS)[]).find((k) =>
+      token.startsWith(CLAUDE_KINDS[k]),
+    );
+    if (!kind || !/^[A-Za-z0-9_-]{40,500}$/.test(token) || token.includes('anchi-placeholder'))
+      throw new ControlError('CLAUDE_TOKEN_REQUIRED');
+    if (
+      expiresAt !== undefined &&
+      (kind !== 'oauth' || expiresAt <= Date.now() / 1000 + IMPORT_MARGIN_S)
+    )
+      throw new ControlError('CLAUDE_TOKEN_EXPIRED_RELOGIN_ON_HOST');
+    this.vault.write(RUNTIME_FILES.claude, {
+      token,
+      kind,
+      ...(expiresAt === undefined ? {} : { expires_at: expiresAt }),
+      generation: randomBytes(16).toString('hex'),
+      imported_at: Date.now() / 1000,
+    });
+    return this.runtimeStatus('claude');
+  }
+
+  importCodex(accessToken: string, accountId: string): RuntimeStatus {
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(accountId) || !/^[A-Za-z0-9_.-]{100,}$/.test(accessToken))
+      throw new ControlError('CODEX_TOKEN_REQUIRED');
+    let expiry: unknown;
+    let account: unknown;
+    try {
+      const claims = JSON.parse(
+        Buffer.from(accessToken.split('.')[1] ?? '', 'base64url').toString(),
+      ) as Record<string, unknown>;
+      expiry = claims.exp;
+      account = (claims['https://api.openai.com/auth'] as Record<string, unknown> | undefined)
+        ?.chatgpt_account_id;
+    } catch {
+      throw new ControlError('CODEX_TOKEN_REQUIRED');
+    }
+    if (account !== accountId || typeof expiry !== 'number')
+      throw new ControlError('CODEX_TOKEN_REQUIRED');
+    if (expiry <= Date.now() / 1000 + IMPORT_MARGIN_S)
+      throw new ControlError('CODEX_TOKEN_EXPIRED_REIMPORT_ON_HOST');
+    this.vault.write(RUNTIME_FILES.codex, {
+      access_token: accessToken,
+      account_id: accountId,
+      expires_at: expiry,
+      generation: randomBytes(16).toString('hex'),
+    });
+    return this.runtimeStatus('codex');
+  }
+
+  removeRuntime(runtime: SandboxRuntime): RuntimeStatus {
+    this.vault.remove(RUNTIME_FILES[runtime]);
+    return this.runtimeStatus(runtime);
+  }
+
+  runtimeStatus(runtime: SandboxRuntime): RuntimeStatus {
+    const file = RUNTIME_FILES[runtime];
+    if (!this.vault.exists(file)) return { configured: false, kind: null, expires_at: null };
+    if (!this.vault.unlocked) return { configured: true, kind: null, expires_at: null };
+    const value = this.vault.read(file);
+    return {
+      configured: true,
+      kind: runtime === 'claude' ? String(value.kind) : 'chatgpt',
+      expires_at: typeof value.expires_at === 'number' ? value.expires_at : null,
+    };
+  }
+
+  /** What a sandbox may know to build its placeholders: identifiers, never an authenticator. */
+  runtimeIdentifiers(runtime: SandboxRuntime): Record<string, string> {
+    const value = this.runtimeCredential(runtime);
+    return runtime === 'claude'
+      ? { claude_kind: String(value.kind) }
+      : { codex_account_id: String(value.account_id) };
+  }
+
+  /** Credential the proxy injects for a sandbox's own runtime; an expired login is not sent. */
+  runtimeCredential(runtime: SandboxRuntime): { token: string } & Record<string, unknown> {
+    const file = RUNTIME_FILES[runtime];
+    if (!this.vault.unlocked) throw new ControlError('VAULT_LOCKED');
+    if (!this.vault.exists(file))
+      throw new ControlError(
+        runtime === 'claude' ? 'CLAUDE_NOT_CONFIGURED' : 'CODEX_NOT_CONFIGURED',
+      );
+    const value = this.vault.read(file);
+    if (
+      typeof value.expires_at === 'number' &&
+      value.expires_at <= Date.now() / 1000 + SEND_MARGIN_S
+    )
+      throw new ControlError(
+        runtime === 'claude'
+          ? 'CLAUDE_TOKEN_EXPIRED_RELOGIN_ON_HOST'
+          : 'CODEX_TOKEN_EXPIRED_REIMPORT_ON_HOST',
+      );
+    return runtime === 'claude'
+      ? { token: String(value.token), kind: value.kind }
+      : { token: String(value.access_token), account_id: value.account_id };
   }
 
   /** Credential the proxy injects for one connector; secrets only, no labels. */

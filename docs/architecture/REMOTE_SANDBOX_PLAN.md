@@ -1,6 +1,6 @@
 # Task sandboxes created on demand
 
-**Status: phase A (the egress relay) verified on 2026-12-27; nothing is wired into the daemon yet.**
+**Status (2026-12-27): the egress relay, a proxy identity per sandbox and the `sbx` backend work in live runs. The daemon does not start tasks in them yet.**
 
 Goal: the daemon creates a sandbox per task, in Docker on its own machine or on a temporary remote machine, and removes it afterwards. The credential boundary stays the one task cells have: placeholders inside, one way out, credentials added by the proxy outside.
 
@@ -30,18 +30,29 @@ Host placement proxy code on a Mac, an unprivileged `node:22` container without 
 
 Not covered: Codex, a private repository, a push, and channels open for hours.
 
-## Local backend: Docker Sandboxes (`sbx`)
+## A proxy identity per sandbox
 
-From its documentation and CLI help (v0.57); **not run yet**. Each sandbox is a microVM with its own kernel and Docker Engine, so an agent can run Docker without reaching the host's.
+`sandbox.register` on the services' control socket opens a Unix socket for one task and returns its path. Connections there act as that task, with its connectors, approvals, egress list and its own runtime's login, whatever the client sends. Unlike the user's own sessions, all of a sandbox's traffic is terminated and decided; only HTTPS on port 443 and plain HTTP without credentials leave. `sandbox.unregister` cuts open connections, refuses held writes and removes the socket. The runtime logins (`runtimes.*`) are stored in the vault like the guest's.
 
-- `sbx create --name <task> shell` without a path mounts no host directory. `--skills off` and `--static-mcp none` drop the other shared parts.
-- `sbx exec -i` should give the stdio the relay needs, so both backends can use the same `relay.mjs`. To verify: binary-safe stdin and stdout, and exit when stdin closes.
-- Anchi's proxy stays the only credential holder. The sandbox's own network must be denied per sandbox (a deny wins over any allow, including those a kit adds), and Anchi stores nothing with `sbx secret`. To verify: a direct request and DNS both fail while the relay works.
-- SSH agent forwarding is **on by default**: a sandbox could sign with the user's keys. It is a setting for the whole installation (`ssh.agentForwardingEnabled`), so the backend must check that it is off and refuse to start otherwise.
-- Sandboxes persist until `sbx rm`; the daemon must remove them at the end of a task and after a crash.
+## Backends
+
+`daemon/src/sandbox.ts` holds the lifecycle, which is the same everywhere: register, create, copy the runtime in, start the relay, start the cell runner; at the end cut access first, then remove the sandbox. A backend only creates, runs a command, removes and lists.
+
+### Local: Docker Sandboxes (`sbx`)
+
+Each sandbox is a microVM with its own kernel and Docker Engine, created without a host directory, shared skills or MCP servers. Live result with v0.57 on a Mac, one Claude Code turn that cloned a public repository:
+
+- 7 s from nothing to a ready runner once the image is there (the first pull took 4 minutes), 0.3 s to remove it.
+- A direct request, DNS, `sbx`'s own proxy and a host outside the egress list all failed. A `--deny-network '**'` rule on the sandbox won over an allow rule for the same sandbox.
+- No process in the sandbox had the real token.
+- SSH agent forwarding is on by default and set for the whole installation. The backend refuses to start until it is off, and checks the sandbox itself, since the setting counts only after `sbx daemon restart`.
+- A process outlives the `sbx exec` that started it, so only `sbx rm` ends a sandbox.
+- **Open:** pulling images inside the sandbox fails, because its Docker Engine uses `sbx`'s proxy, which is denied. It has to use the relay and trust the proxy's CA.
 
 ## Before the daemon can use it
 
-- The host placement's proxy has one principal and no runtime credentials or connector services. Sandboxes need one listener and one registration each, the runtime grants, and refusal tests between sandboxes.
-- The SSH credential must not be in a process's arguments.
-- The runner's own channel, image build, limits and cleanup after a daemon crash.
+- The hub starts cells through guest commands; it has to start them here on a daemon without a guest, and give agents a home that lasts between tasks, skills, the leak scan and custom images.
+- Download and pin the Linux builds of Node and the runtimes on the user's computer.
+- Connector services (Slack, Notion, Google) do not run in the host services.
+- The remote backend. Its SSH credential must not be in a process's arguments.
+- Codex, a private repository, a push and channels open for hours have not been run live.

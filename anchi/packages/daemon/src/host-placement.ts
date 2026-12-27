@@ -620,8 +620,14 @@ export function shimEnvironment(
     HTTP_PROXY: `http://127.0.0.1:${spec.port}`,
     NO_PROXY: 'localhost,127.0.0.1,::1',
     ...CA_ENV(spec),
+    ...connectorPlaceholders(connectors),
   };
-  // The same placeholders as a cell's environment (guest/anchi_cell.py cell_environment).
+  return env;
+}
+
+/** The same placeholders as a cell's environment (guest/anchi_cell.py cell_environment). */
+export function connectorPlaceholders(connectors: readonly string[]): Record<string, string> {
+  const env: Record<string, string> = {};
   if (connectors.includes('github')) env.GH_TOKEN = `${PLACEHOLDER}-github`;
   if (connectors.includes('aws')) {
     env.AWS_ACCESS_KEY_ID = 'AKIAANCHIPLACEHOLDER';

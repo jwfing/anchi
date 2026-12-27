@@ -14,6 +14,7 @@ Follows the Keep a Changelog structure. The version comes from `anchi/package.js
 
 ### Fixed
 
+- Host placement: a plain `http://` request to a connected connector's host no longer gets the stored credential; it is refused, since the credential would have left unencrypted.
 - Host placement, found in a live run with Claude Code 2.1.325 and Codex 0.169: the sandbox denied reading all of `~/.anchi/host`, which also held the trust bundle, so every proxied request from a sandboxed command failed to verify the proxy's certificate. Only `~/.anchi/host/state` (the vault, the CA key and the control token) is denied now, and every trust variable points at the bundle. Codex's own network proxy allows no destination until a domain rule exists and refuses a loopback upstream, so Anchi's `permissions.anchi` profile now carries a global `"*" = "allow"` rule and `allow_local_binding`; Anchi's proxy still applies the egress list and refuses private addresses. `scripts/verify-host.sh` closes the sessions' stdin (Codex waited on it), probes a private address, and no longer trips on its own echoed commands or the audit's JSON spacing.
 
 ### Removed
