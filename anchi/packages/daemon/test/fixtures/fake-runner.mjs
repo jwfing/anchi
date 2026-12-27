@@ -33,6 +33,8 @@ rl.on('line', (line) => {
     return;
   }
   turns++;
+  // A workflow's step adds how to hand in its result below the request.
+  if (process.env.FAKE_FIRST_LINE) cmd.input = String(cmd.input).split('\n')[0];
   // "write <path>": the agent changes a file.
   const written = /^write (\S+)$/.exec(cmd.input ?? '');
   if (written) writeFileSync(written[1], '#!/bin/sh\necho planted\n');
@@ -52,7 +54,11 @@ rl.on('line', (line) => {
     );
     return;
   }
-  if (mode === 'bad-frame') return process.stdout.write('not json\n');
+  if (mode === 'bad-frame') {
+    // Slow to go once it is told to: a retry comes before it has exited.
+    process.on('SIGTERM', () => setTimeout(() => process.exit(1), 150));
+    return process.stdout.write('not json\n');
+  }
   if (mode === 'wrong-turn') return send({ type: 'turn.end', turn: 'other', ok: true });
   if (mode === 'huge') return process.stdout.write('x'.repeat(300 * 1024));
   // "say <text> then hang": a partial reply arrives, then the turn runs until it is cancelled.
