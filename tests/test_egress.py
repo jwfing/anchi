@@ -1255,6 +1255,18 @@ class RegistryTests(unittest.TestCase):
         rows = [json.loads(line) for line in Path(self.tmp, 'audit.jsonl').read_text().splitlines()]
         self.assertEqual([(r['host'], r['decision']) for r in rows][0], ('example.org', 'egress-denied'))
 
+    def test_a_credential_never_leaves_without_tls(self):
+        proxy = self.proxy_with_cell()
+        headers = {'authorization': 'token anchi-placeholder-github'}
+        responses = []
+        with patch.object(self.module.EgressProxy, 'respond', staticmethod(lambda f, *a: responses.append(a[:2]))):
+            flow, _ = self.proxy_flow('GET', 'api.github.com', '/user', headers, False, scheme='http')
+            asyncio.run(proxy.request(flow))
+            self.assertEqual(flow.request.headers['authorization'], 'token anchi-placeholder-github')
+        self.assertEqual([r[0] for r in responses], [403])
+        row = json.loads(Path(self.tmp, 'audit.jsonl').read_text().splitlines()[-1])
+        self.assertEqual(row['decision'], 'deny:not-https')
+
     def test_a_host_header_naming_another_host_is_refused_before_injection(self):
         proxy = self.proxy_with_cell()
         headers = {'authorization': 'token anchi-placeholder-github'}
@@ -1322,14 +1334,15 @@ class RegistryTests(unittest.TestCase):
             asyncio.run(proxy.verify('gmail'))
         self.assertNotIn(GITHUB['token'], Path(self.tmp, 'audit.jsonl').read_text())
 
-    def proxy_flow(self, method, host, path, headers, stream, content=b'', named=None):
+    def proxy_flow(self, method, host, path, headers, stream, content=b'', named=None, scheme='https'):
         from types import SimpleNamespace as NS
 
         killed = []
         request = NS(
             method=method,
             path=path,
-            url=f'https://{host}{path}',
+            scheme=scheme,
+            url=f'{scheme}://{host}{path}',
             host=host,
             pretty_host=named or host,
             headers=dict(headers),
@@ -2148,6 +2161,7 @@ class HermesTests(unittest.TestCase):
                 path='/api/v1/chat/completions',
                 url='https://openrouter.ai/api/v1/chat/completions',
                 host='openrouter.ai',
+                scheme='https',
                 pretty_host='openrouter.ai',
                 headers=dict(headers),
                 stream=None,

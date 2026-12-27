@@ -1,4 +1,6 @@
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
+import type { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import type { ConnectorId, ConnectorSecret, RuntimeId } from '@anchi/protocol';
 
 /** What the proxy kept of a runtime's limits (snake case, seconds). */
@@ -44,6 +46,8 @@ export interface ScanResult {
 export interface GuestTransport {
   /** Runs a guest-root command to completion. */
   exec(args: string[], stdin?: string, timeoutMs?: number): Promise<ExecResult>;
+  /** How long a cell may take to be ready, when that is not the default. */
+  readonly startTimeoutMs?: number;
   /** Starts a long-running guest-root command whose stdio the caller owns. */
   spawn(args: string[]): ChildProcessWithoutNullStreams;
 }
@@ -60,6 +64,61 @@ export interface VmTransport extends GuestTransport {
   vmStatus(): Promise<'missing' | 'stopped' | 'running' | 'unknown'>;
 }
 
+/**
+ * `work`, or a rejection after `ms`, whatever `work` still waits for; `stop` then ends what it
+ * uses. Waiting for a killed process is no limit: a child of it can hold its output open.
+ */
+export function within<T>(ms: number, work: Promise<T>, stop: () => void): Promise<T> {
+  work.catch(() => {});
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error('it took too long'));
+      stop();
+    }, ms);
+  });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+
+/** Kills `child` and lets go of its stdio, which a child of its own may still hold. */
+export function abandon(child: ChildProcessWithoutNullStreams): void {
+  child.kill('SIGKILL');
+  for (const stream of [child.stdin, child.stdout, child.stderr]) {
+    stream.on('error', () => {});
+    stream.destroy();
+  }
+}
+
+/** Sends `source` to `child` and waits for it to end, for at most `ms`. */
+export async function feed(
+  child: ChildProcessWithoutNullStreams,
+  source: Readable,
+  ms: number,
+): Promise<ExecResult> {
+  let stderr = '';
+  child.stdout.resume();
+  child.stderr.on('data', (b: Buffer) => (stderr = (stderr + b.toString()).slice(-2000)));
+  const ended = new Promise<ExecResult>((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', (code) => resolve({ code: code ?? -1, stdout: '', stderr }));
+  });
+  const sent = pipeline(source, child.stdin).then(
+    () => undefined,
+    (err: Error) => err,
+  );
+  const work = ended.then(async (r) => {
+    // Its own exit says more than the broken pipe it left.
+    if (r.code !== 0) return r;
+    const failed = await sent;
+    if (failed) throw failed;
+    return r;
+  });
+  return within(ms, work, () => {
+    source.destroy();
+    abandon(child);
+  });
+}
+
 /** Runs `child` to completion with `stdin`, keeping at most MAX_OUTPUT bytes of its output. */
 export function collect(
   child: ChildProcessWithoutNullStreams,
@@ -70,10 +129,10 @@ export function collect(
     const out: Buffer[] = [];
     const err: Buffer[] = [];
     let size = 0;
-    const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
+    const timer = setTimeout(() => cut(), timeoutMs);
     const into = (chunks: Buffer[]) => (b: Buffer) => {
       size += b.length;
-      if (size > MAX_OUTPUT) child.kill('SIGKILL');
+      if (size > MAX_OUTPUT) cut();
       else chunks.push(b);
     };
     child.stdout.on('data', into(out));
@@ -82,14 +141,19 @@ export function collect(
       clearTimeout(timer);
       reject(e);
     });
-    child.on('close', (code) => {
+    const finish = (code: number | null) => {
       clearTimeout(timer);
       resolve({
         code: code ?? -1,
         stdout: Buffer.concat(out).toString('utf8'),
         stderr: Buffer.concat(err).toString('utf8'),
       });
-    });
+    };
+    const cut = () => {
+      abandon(child);
+      finish(null);
+    };
+    child.on('close', finish);
     // A child that exits before draining stdin (VM stopped, guest refuses early, SIGKILL
     // above) raises EPIPE here; the failure already surfaces through `close`.
     child.stdin.on('error', () => {});

@@ -33,7 +33,7 @@ import type {
 import { TOKEN_CONNECTOR_IDS, type TokenConnectorId } from '@anchi/protocol';
 import type { HostStatus, RuntimeId } from '@anchi/protocol';
 import { Command } from 'commander';
-import { TerminalRenderer } from './render.ts';
+import { sandboxesLeftText, TerminalRenderer } from './render.ts';
 import { sanitizeJson, sanitizeLine, sanitizeLines } from '@anchi/core';
 import { selfUpdate } from './update.ts';
 import { autoPublishWarning, suggestedRuntime, runtimeReady } from '@anchi/core';
@@ -440,8 +440,9 @@ program
   .description('Delete a finished task, the tasks it delegated and their transcripts')
   .action((taskId: string) =>
     withClient(async (client) => {
-      const { deleted } = await client.call('tasks.delete', { taskId });
+      const { deleted, sandboxesLeft } = await client.call('tasks.delete', { taskId });
       console.log(`deleted ${deleted} task(s)`);
+      if (sandboxesLeft) console.error(sandboxesLeftText(sandboxesLeft));
     }),
   );
 

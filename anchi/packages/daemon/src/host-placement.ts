@@ -18,7 +18,8 @@ import type { HomeLayout } from '@anchi/core';
 import { type ClientRequest, ControlClient } from '@anchi/host-services/client';
 import { type HostServicesPaths, hostServicesPaths } from '@anchi/host-services/paths';
 import type { HostStatus } from '@anchi/protocol';
-import type { ExecResult, VmTransport } from './guest.ts';
+import { type ExecResult, GuestError, type VmTransport } from './guest.ts';
+import { SANDBOX_START_MS, type SandboxCells } from './sandbox-cells.ts';
 import { APP_VERSION, REPO_ROOT } from './host.ts';
 
 /**
@@ -154,6 +155,7 @@ export async function hostExec(
   args: string[],
   stdin: string,
   call: (request: ClientRequest) => Promise<unknown>,
+  sandboxes?: SandboxCells,
 ): Promise<ExecResult> {
   const ok = (value: unknown): ExecResult => ({
     code: 0,
@@ -174,8 +176,19 @@ export async function hostExec(
   try {
     if (command === 'anchi-cell') {
       if (second === 'version') return ok(await call({ op: 'version' }));
-      if (second === 'list') return ok({ cells: [] });
-      if (second === 'reap') return ok({ reaped: [] });
+      if (second === 'list') return ok({ cells: sandboxes?.list() ?? [] });
+      if (second === 'reap') return ok({ reaped: sandboxes?.reap(args.slice(2)) ?? [] });
+      if (sandboxes && third) {
+        if (second === 'stop') return ok((await sandboxes.stop(third)) ?? { stopped: third });
+        if (second === 'audit') return ok(sandboxes.audit(third));
+        if (second === 'purge-agent') return ok(sandboxes.purgeAgent(third));
+        if (second === 'skills' && third === 'set' && fourth)
+          return ok(sandboxes.setSkills(fourth, input().files));
+        if (second === 'scan') {
+          await sandboxes.checkpoint(third);
+          return ok(await call({ op: 'sandbox.scan', task: third }));
+        }
+      }
       if (second === 'quota') return ok(await call({ op: 'quota' }));
       if (second === 'verify' && third)
         return ok(await call({ op: 'verify', connector: third as never }));
@@ -235,11 +248,55 @@ export async function hostExec(
             }),
           );
       }
+      // Without task sandboxes the runtimes stay the user's own, and no login is kept here.
+      if (sandboxes && (script === 'claude_admin.py' || script === 'codex_admin.py')) {
+        const runtimes = async () =>
+          (await call({ op: 'runtimes.status' })) as Record<
+            'claude' | 'codex',
+            {
+              configured: boolean;
+              kind: string | null;
+              expires_at: number | null;
+              account_id?: string;
+            }
+          >;
+        const v = third === 'import-token' ? input() : {};
+        if (script === 'claude_admin.py') {
+          if (third === 'status') return ok((await runtimes()).claude);
+          if (third === 'import-token')
+            return ok(
+              await call({
+                op: 'runtimes.importClaude',
+                value: String(v.token ?? ''),
+                ...(typeof v.expires_at === 'number' ? { expires_at: v.expires_at } : {}),
+              }),
+            );
+        } else {
+          if (third === 'status') {
+            const { codex } = await runtimes();
+            return ok({ ...codex, account_id: codex.account_id ?? null });
+          }
+          if (third === 'import-token')
+            return ok(
+              await call({
+                op: 'runtimes.importCodex',
+                access_token: String(v.access_token ?? ''),
+                account_id: String(v.account_id ?? ''),
+              }),
+            );
+        }
+      }
       if (script in NOT_CONFIGURED && third === 'status') return ok(NOT_CONFIGURED[script]);
     }
     return no('HOST_PLACEMENT');
   } catch (err) {
     // The services' codes (`VAULT_LOCKED`, `BAD_TOKEN_FORMAT`, …) reach the daemon as the guest's would.
+    if (err instanceof GuestError)
+      return {
+        code: 1,
+        stdout: JSON.stringify({ error: err.code, ...(err.detail ? { detail: err.detail } : {}) }),
+        stderr: '',
+      };
     return no(String((err as Error).message).slice(0, 120));
   }
 }
@@ -262,6 +319,13 @@ function answerChild(answer: ExecResult): ChildProcessWithoutNullStreams {
 export class HostTransport implements VmTransport {
   readonly placement = 'host';
   readonly client: ControlClient;
+  /** Set when tasks run in sandboxes (`sandboxes` in settings.yaml); otherwise none run here. */
+  sandboxes?: SandboxCells;
+
+  /** Making a sandbox takes longer than starting a cell. */
+  get startTimeoutMs(): number | undefined {
+    return this.sandboxes && SANDBOX_START_MS;
+  }
 
   constructor(
     readonly paths: HostPaths,
@@ -280,8 +344,10 @@ export class HostTransport implements VmTransport {
     return existsSync(this.paths.control) && existsSync(this.paths.token);
   }
 
-  /** Only the approval stream is a long-running command; the CLI relays it from the services. */
+  /** The approval stream, which the CLI relays from the services, and a task's cell. */
   spawn(args: string[]): ChildProcessWithoutNullStreams {
+    if (this.sandboxes && args[0] === 'anchi-cell' && args[1] === 'start')
+      return this.sandboxes.start(args.slice(2));
     if (args[0] === 'anchi-cell' && args[1] === 'approvals' && args[2] === 'watch') {
       const [bin, ...rest] = this.command.cli;
       return spawn(bin!, [...rest, '--root', this.paths.root, 'approvals', 'watch'], {
@@ -296,7 +362,7 @@ export class HostTransport implements VmTransport {
   }
 
   exec(args: string[], stdin = '', timeoutMs = 120_000): Promise<ExecResult> {
-    return hostExec(args, stdin, (request) => this.client.call(request, timeoutMs));
+    return hostExec(args, stdin, (request) => this.client.call(request, timeoutMs), this.sandboxes);
   }
 
   /** `running` while the services answer; `stopped` otherwise. There is no machine to start. */
@@ -620,8 +686,14 @@ export function shimEnvironment(
     HTTP_PROXY: `http://127.0.0.1:${spec.port}`,
     NO_PROXY: 'localhost,127.0.0.1,::1',
     ...CA_ENV(spec),
+    ...connectorPlaceholders(connectors),
   };
-  // The same placeholders as a cell's environment (guest/anchi_cell.py cell_environment).
+  return env;
+}
+
+/** The same placeholders as a cell's environment (guest/anchi_cell.py cell_environment). */
+export function connectorPlaceholders(connectors: readonly string[]): Record<string, string> {
+  const env: Record<string, string> = {};
   if (connectors.includes('github')) env.GH_TOKEN = `${PLACEHOLDER}-github`;
   if (connectors.includes('aws')) {
     env.AWS_ACCESS_KEY_ID = 'AKIAANCHIPLACEHOLDER';

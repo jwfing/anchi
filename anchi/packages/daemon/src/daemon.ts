@@ -60,7 +60,7 @@ import {
   parseBlocks,
   Proposals,
 } from './builder.ts';
-import { Guest, guestPlacement, InGuestTransport, type VmTransport } from './guest.ts';
+import { Guest, guestPlacement, InGuestTransport, type VmTransport, within } from './guest.ts';
 import {
   disableHost,
   enableHost,
@@ -72,6 +72,7 @@ import {
   PROXY_CONNECTORS,
   readProfile,
 } from './host-placement.ts';
+import { hostRegistrar, SandboxCells, sandboxSettings } from './sandbox-cells.ts';
 import {
   APP_VERSION,
   AWS_PROFILE,
@@ -139,6 +140,8 @@ function optionalAccount(v: unknown): string | undefined {
 const STATUSES: TaskStatus[] = ['queued', 'running', 'done', 'failed', 'cancelled'];
 
 const AWS_REFRESH_EVERY_MS = 5 * 60_000;
+/** How long deleting a task waits for its sandbox to go. */
+const DELETE_WAIT_MS = 20_000;
 const AWS_REFRESH_AHEAD_MS = 15 * 60_000;
 
 export interface DaemonOptions {
@@ -247,6 +250,7 @@ export class Daemon {
   private preparing: Runtime | undefined;
   private hostRun: typeof hostOutput;
   private awsTimer?: NodeJS.Timeout;
+  private sweepTimer?: NodeJS.Timeout;
   private purgeTimer?: NodeJS.Timeout;
   private hostLoginTimer?: NodeJS.Timeout;
   private hostLoginDebounce?: NodeJS.Timeout;
@@ -580,12 +584,52 @@ export class Daemon {
     }
   }
 
-  /** A host placement runs no cells: tasks need a remote server. */
+  /** On this computer tasks run only in sandboxes, once the user has turned them on. */
+  private runsTasks(): boolean {
+    return !(this.vm instanceof HostTransport) || this.vm.sandboxes !== undefined;
+  }
+
+  /** A host placement without sandboxes runs no cells: tasks need a remote server. */
   private noCells(): void {
-    if (this.vm.placement === 'host')
+    if (!this.runsTasks())
       throw new Error(
-        'HOST_PLACEMENT: this daemon runs no agent cells; use your own claude or codex session (anchi host status)',
+        'HOST_PLACEMENT: this daemon runs no agent cells; use your own claude or codex session (anchi host status), or set `sandboxes` in settings.yaml (docs/HOST_PLACEMENT.md)',
       );
+  }
+
+  /** Read once, at the start: a sandbox must not change its backend while it runs. */
+  private taskSandboxes(vm: HostTransport): SandboxCells | undefined {
+    try {
+      const settings = sandboxSettings(this.settings().sandboxes);
+      if (!settings) return undefined;
+      return new SandboxCells({
+        paths: vm.paths,
+        settings,
+        registrar: hostRegistrar(vm.client),
+        log: this.log,
+        exists: (task) => this.store.getTask(task) !== undefined,
+        notice: (task, text) => {
+          if (!this.stopping) this.hub.notice(task, text);
+        },
+      });
+    } catch (err) {
+      this.log(`task sandboxes are off: ${(err as Error).message}`);
+      return undefined;
+    }
+  }
+
+  /** Saved homes go with their tasks. */
+  private pruneHomes(): Promise<void> {
+    if (!(this.vm instanceof HostTransport) || !this.vm.sandboxes) return Promise.resolve();
+    return this.vm.sandboxes
+      .prune()
+      .catch((err: Error) => this.log(`cleaning up after deleted tasks failed: ${err.message}`));
+  }
+
+  /** Sandboxes of deleted tasks that are still there. */
+  private sandboxesLeft(): { sandboxesLeft?: string[] } {
+    const left = this.vm instanceof HostTransport ? this.vm.sandboxes?.left() : undefined;
+    return left?.length ? { sandboxesLeft: left } : {};
   }
 
   private hostOnly(): HostTransport {
@@ -619,6 +663,10 @@ export class Daemon {
       if ((await this.guest.vaultStatus()).unlocked) return;
       await this.setup.run('vault-unlock', () => {});
       this.log('unlocked the vault with the vault key on this server');
+      // The import at start found the vault locked; without this it waits for the timer.
+      if (this.opts.hostLoginSync === false) return;
+      await this.hostLoginSync;
+      await this.syncHostLogins();
     } catch (err) {
       this.log(`the vault stays locked: ${(err as Error).message}`);
     }
@@ -673,6 +721,7 @@ export class Daemon {
     const inGuest = this.vm.placement === 'local';
     const onHost = this.vm.placement === 'host';
     if (this.vm instanceof HostTransport) {
+      this.vm.sandboxes ??= this.taskSandboxes(this.vm);
       // Each time the services (re)start, the principal and the settings go to them again.
       this.hostServices = new HostServices(this.vm, this.log, undefined, () => {
         void this.registerHost().then(() => this.pushEgressSettings());
@@ -1109,6 +1158,7 @@ export class Daemon {
     }
     let vm: AgentDeletion['vm'] = null;
     try {
+      void this.pruneHomes();
       vm = await this.guest.purgeAgent(id);
     } catch (err) {
       warnings.push(
@@ -1174,6 +1224,7 @@ export class Daemon {
       cells: this.hub.cellCount(),
       version: APP_VERSION,
       install: this.install,
+      ...this.sandboxesLeft(),
     }),
     'daemon.shutdown': () => {
       setTimeout(() => void this.stop().then(() => process.exit(0)), 50);
@@ -1232,8 +1283,11 @@ export class Daemon {
     'tasks.tree': ({ taskId: id }) => this.store.tree(this.hub.getTask(taskId(id)).rootId),
     'tasks.delete': async ({ taskId: id }) => {
       const deleted = await this.hub.deleteTask(taskId(id));
+      const pruned = this.pruneHomes();
       this.broadcast('tasksDeleted', {});
-      return { deleted };
+      // Long enough to remove one; what takes longer goes on in the background.
+      await within(DELETE_WAIT_MS, pruned, () => {}).catch(() => {});
+      return { deleted, ...this.sandboxesLeft() };
     },
     'tasks.send': ({ taskId: id, text }) => {
       this.noCells();
@@ -1700,8 +1754,7 @@ export class Daemon {
     chmodSync(layout.socketFile, 0o600);
     this.watchConfig();
     if (this.opts.approvals !== false) this.approvals.start();
-    // A host placement runs no cells: nothing a trigger could start.
-    if (this.opts.triggers !== false && this.vm.placement !== 'host') this.triggers.start();
+    if (this.opts.triggers !== false && this.runsTasks()) this.triggers.start();
     void this.pushEgressSettings();
     if (this.opts.hostLoginSync !== false) {
       void this.syncHostLogins();
@@ -1726,11 +1779,16 @@ export class Daemon {
     // Retention: finished tasks older than the configured number of days.
     const purge = () => {
       const n = this.hub.purge(this.retentionDays());
+      void this.pruneHomes();
       if (n) this.log(`retention: deleted ${n} task(s) older than ${this.retentionDays()} days`);
     };
     purge();
     this.purgeTimer = setInterval(purge, 6 * 3600_000);
     this.purgeTimer.unref();
+    this.sweepTimer = setInterval(() => {
+      if (this.vm instanceof HostTransport) this.vm.sandboxes?.reap();
+    }, 10 * 60_000);
+    this.sweepTimer.unref();
     this.awsTimer = setInterval(() => void this.refreshAws(), AWS_REFRESH_EVERY_MS);
     this.awsTimer.unref();
     this.log(`daemon ${process.pid} listening on ${layout.socketFile}`);
@@ -1791,6 +1849,7 @@ export class Daemon {
     clearInterval(this.purgeTimer);
     clearInterval(this.hostLoginTimer);
     clearInterval(this.awsTimer);
+    clearInterval(this.sweepTimer);
     for (const w of this.watchers) w.close();
     for (const p of this.clients.values()) p.close();
     await new Promise<void>((resolve) =>

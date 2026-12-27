@@ -431,6 +431,23 @@ describe('vault after a restart', () => {
     expect(logs).toContain('unlocked the vault with the vault key on this server');
   });
 
+  it('imports the local logins as soon as it has unlocked the vault', async () => {
+    write(
+      '.credentials.json',
+      JSON.stringify({
+        claudeAiOauth: {
+          accessToken: 'sk-ant-oat01-' + 'fake'.repeat(12),
+          expiresAt: Date.now() + 3_600_000,
+        },
+      }),
+    );
+    Object.defineProperty(transport, 'vaultUnlocked', {
+      get: () => existsSync(join(root, 'unlock-ran')),
+    });
+    expect(await unlockRan({ vm: inGuest(), hostLoginSync: true })).toBe(true);
+    await expect.poll(() => transport.claudeImports).toHaveLength(1);
+  });
+
   it('leaves a server without the key or already unlocked alone', async () => {
     transport.vaultUnlocked = false;
     expect(

@@ -104,3 +104,8 @@ export class TerminalRenderer {
     }
   }
 }
+
+/** After deleting a task whose sandbox is still there. */
+export function sandboxesLeftText(left: string[]): string {
+  return `not removed yet: ${left.join(', ')}. The daemon tries again every ten minutes; an instabox sandbox is billed until then. See: anchi daemon status`;
+}

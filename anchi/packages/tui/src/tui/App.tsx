@@ -70,6 +70,7 @@ import { type Line, type Tone, transcriptLines, truncate, wrap } from './lines.t
 import type { MouseEvent } from './mouse.ts';
 import { completePath, type PathKind } from './pathcomplete.ts';
 import { ApprovalsView, TeamView, WelcomeView } from './UsabilityViews.tsx';
+import { sandboxesLeftText } from '../render.ts';
 import {
   agentTaskLines,
   recoveryFor,
@@ -1538,8 +1539,9 @@ export function App({
           title: `Delete ${detail.id}`,
           body: `Delete this task, the tasks it delegated and their transcripts from ~/.anchi. This cannot be undone.`,
           action: async () => {
-            await client.call('tasks.delete', { taskId: detail.id });
+            const { sandboxesLeft } = await client.call('tasks.delete', { taskId: detail.id });
             setSelected(detail.agentId);
+            if (sandboxesLeft) say(sandboxesLeftText(sandboxesLeft));
           },
         });
       case 'agent:delete': {

@@ -3,6 +3,8 @@ import { ControlError, type ApprovalItem, type WatchEvent } from '../control/pro
 
 export const APPROVAL_TIMEOUT = 300;
 export const APPROVALS_PENDING_MAX = 32;
+/** One task cannot fill the queue and have the others' writes refused. */
+export const APPROVALS_PER_TASK_MAX = 8;
 
 /**
  * Writes held for the user. The daemon watches this queue over the control socket and
@@ -27,6 +29,8 @@ export class Approvals {
     item: Omit<ApprovalItem, 'id' | 'created_at' | 'timeout'>,
   ): Promise<'approved' | 'denied' | 'timeout'> {
     if (this.pending.size >= APPROVALS_PENDING_MAX) return Promise.resolve('denied');
+    const held = [...this.pending.values()].filter((p) => p.item.task === item.task).length;
+    if (held >= APPROVALS_PER_TASK_MAX) return Promise.resolve('denied');
     const full: ApprovalItem = {
       ...item,
       id: randomBytes(8).toString('hex'),
@@ -54,6 +58,12 @@ export class Approvals {
     if (!entry) throw new ControlError('UNKNOWN_APPROVAL');
     entry.resolve(allow);
     return { id, allowed: allow };
+  }
+
+  /** Refuses what a task that ended still waits for. */
+  drop(task: string): void {
+    for (const { item, resolve } of [...this.pending.values()])
+      if (item.task === task) resolve(false);
   }
 
   /** Streams pending approvals and changes to `write` until the returned function is called. */

@@ -932,6 +932,11 @@ export class Hub extends EventEmitter<HubEvents> {
       this.roomQueue.delete(task.id);
       this.roomChanged();
     }
+    if (this.opts.guest.transport?.startTimeoutMs)
+      this.notice(
+        task.id,
+        'starting a sandbox for this task; the first one can take a few minutes',
+      );
     const child = this.opts.guest.startCell({
       task: task.id,
       agent: agent.id,
@@ -948,7 +953,7 @@ export class Hub extends EventEmitter<HubEvents> {
       highRiskDisabled: agent.highRisk.disable,
       accounts: agent.accounts,
     });
-    const session = new CellSession(task.id, child);
+    const session = new CellSession(task.id, child, this.opts.guest.transport?.startTimeoutMs);
     // The cell belongs to this task; its tool calls act as this task's agent.
     session.toolHandler = (frame) => {
       const context = { task: this.getTask(task.id), agent: this.resolve(agent.id) };
