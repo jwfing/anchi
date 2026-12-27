@@ -2,9 +2,8 @@ import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import { createReadStream } from 'node:fs';
 import { connect } from 'node:net';
 import { Duplex } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 import { serveEgressRelay, type HostRelay } from './egress-relay.ts';
-import { collect, type ExecResult, GuestError, NAME } from './guest.ts';
+import { collect, type ExecResult, feed, GuestError, NAME, within } from './guest.ts';
 import { connectorPlaceholders } from './host-placement.ts';
 import { type Tool, type ToolArch, TOOLS_DIR } from './sandbox-tools.ts';
 
@@ -166,6 +165,9 @@ export interface SandboxFiles {
   save(id: string): Promise<void>;
 }
 
+/** For sending files to a sandbox and unpacking them, the largest being a saved home. */
+export const STEP_MS = 10 * 60_000;
+
 /** Unpacks the tools as root; the archives are checked here, wherever they came from. */
 const INSTALL = `set -eu
 umask 022
@@ -285,6 +287,9 @@ export async function startSandbox(
 async function install(id: string, backend: SandboxBackend, files: SandboxFiles): Promise<void> {
   const sums = files.tools.flatMap((tool) => [tool.name, tool.sha256]);
   const target = backend.spawn(id, ['sh', '-c', INSTALL, 'sh', ...sums], 'root');
+  const failed = (err: Error) => {
+    throw new GuestError('SANDBOX_INSTALL_FAILED', err.message);
+  };
   const source = files.pack();
   source.stdin.end();
   source.stderr.resume();
@@ -292,17 +297,16 @@ async function install(id: string, backend: SandboxBackend, files: SandboxFiles)
     source.on('error', reject);
     source.on('close', (code) => resolve(code ?? -1));
   });
-  let stderr = '';
-  const unpacked = new Promise<ExecResult>((resolve, reject) => {
-    target.stderr.on('data', (b: Buffer) => (stderr = (stderr + b.toString()).slice(-2000)));
-    target.stdout.resume();
-    target.on('error', reject);
-    target.on('close', (code) => resolve({ code: code ?? -1, stdout: '', stderr }));
-  });
-  target.stdin.on('error', () => source.kill());
-  source.stdout.pipe(target.stdin);
-  const [code] = await Promise.all([packed, done('SANDBOX_INSTALL_FAILED', unpacked)]);
-  if (code !== 0) throw new GuestError('SANDBOX_INSTALL_FAILED', 'packing failed');
+  packed.catch(() => {});
+  try {
+    const unpacked = await feed(target, source.stdout, STEP_MS).catch(failed);
+    if (unpacked.code !== 0)
+      throw new GuestError('SANDBOX_INSTALL_FAILED', unpacked.stderr.trim().slice(-300));
+    const code = await within(STEP_MS, packed, () => {}).catch(failed);
+    if (code !== 0) throw new GuestError('SANDBOX_INSTALL_FAILED', 'packing failed');
+  } finally {
+    source.kill('SIGKILL');
+  }
 }
 
 /** A shell line as the agent, in its home. */
@@ -403,14 +407,8 @@ export class SbxBackend implements SandboxBackend {
       ['sh', '-c', `mkdir -p ${TOOLS_DIR} && cat > ${TOOLS_DIR}/${tool.name}`],
       'root',
     );
-    const ended = new Promise<number>((resolve, reject) => {
-      target.on('error', reject);
-      target.on('close', (code) => resolve(code ?? -1));
-    });
-    target.stdout.resume();
-    target.stderr.resume();
-    await pipeline(createReadStream(this.archive(tool)), target.stdin);
-    if ((await ended) !== 0) throw new GuestError('SANDBOX_INSTALL_FAILED', tool.name);
+    const r = await feed(target, createReadStream(this.archive(tool)), STEP_MS);
+    if (r.code !== 0) throw new GuestError('SANDBOX_INSTALL_FAILED', tool.name);
   }
 
   /**

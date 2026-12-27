@@ -20,7 +20,7 @@ import { dirname, join } from 'node:path';
 import { PassThrough, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { ControlClient } from '@anchi/host-services/client';
-import { GuestError, NAME } from './guest.ts';
+import { abandon, feed, GuestError, NAME, within } from './guest.ts';
 import { REPO_ROOT } from './host.ts';
 import { type HostPaths, PROXY_CONNECTORS } from './host-placement.ts';
 import {
@@ -30,6 +30,7 @@ import {
   type SandboxRegistrar,
   SbxBackend,
   startSandbox,
+  STEP_MS,
 } from './sandbox.ts';
 import { InstaboxBackend } from './sandbox-instabox.ts';
 import { sandboxTools, ToolCache } from './sandbox-tools.ts';
@@ -276,8 +277,10 @@ export class SandboxCells {
           save: () => (begun ? this.finalSave(task, live) : Promise.resolve()),
         },
         (line) => {
-          if (line.startsWith('sandbox ')) removed = false;
           this.log(line);
+          if (!line.startsWith('sandbox ')) return;
+          removed = false;
+          this.tellKept(task, id, name);
         },
         () => child.cancelled,
       );
@@ -293,6 +296,7 @@ export class SandboxCells {
         await running.stop().catch((e: Error) => {
           removed = false;
           this.log(`sandbox ${id} not removed: ${e.message}`);
+          this.tellKept(task, id, name);
         });
         throw err;
       }
@@ -307,6 +311,7 @@ export class SandboxCells {
       await running.stop().catch((err: Error) => {
         removed = false;
         this.log(`sandbox ${id} not removed: ${err.message}`);
+        this.tellKept(task, id, name);
       });
       child.finish(running.child.exitCode ?? 0);
     } finally {
@@ -369,8 +374,35 @@ export class SandboxCells {
     return [...byTask.keys()];
   }
 
+  /** Tries again to remove what could not be removed; for a timer. */
+  sweep(): void {
+    this.reap([...this.live.keys()]);
+  }
+
+  /** Says once per sandbox that it is still there. */
+  private tellKept(task: string, id: string, backend: string, text?: string): void {
+    if (this.told.has(id)) return;
+    this.told.add(id);
+    this.opts.notice?.(
+      task,
+      text ??
+        `this task's ${backend} sandbox (anchi-task-${id}) could not be removed${backend === 'instabox' ? ' and is billed until it is' : ''}. Anchi tries again every ten minutes while it runs.`,
+    );
+  }
+
+  private readonly told = new Set<string>();
+  private readonly retiring = new Map<string, Promise<void>>();
+
   /** Removes a sandbox left behind, after saving its home if that was not done. */
-  private async retire(id: string, { task, backend: name, unsaved }: Trace): Promise<void> {
+  private retire(id: string, trace: Trace): Promise<void> {
+    const mine =
+      this.retiring.get(id) ??
+      this.retireOnce(id, trace).finally(() => void this.retiring.delete(id));
+    this.retiring.set(id, mine);
+    return mine;
+  }
+
+  private async retireOnce(id: string, { task, backend: name, unsaved }: Trace): Promise<void> {
     const backend = this.backends[name];
     if (unsaved) await this.finalSave(task, { id, backend });
     await backend.destroy(id);
@@ -434,9 +466,11 @@ export class SandboxCells {
       const reason = (err as Error).message;
       if (await box.backend.exists(box.id).catch(() => true)) {
         this.log(`the home of ${task} was not saved, sandbox ${box.id} is kept: ${reason}`);
-        this.opts.notice?.(
+        this.tellKept(
           task,
-          `this task's files could not be saved (${reason}), so its sandbox is kept. Continue the task to try again; deleting the task discards them.`,
+          box.id,
+          box.backend.name,
+          `this task's files could not be saved (${reason}), so its ${box.backend.name} sandbox is kept${box.backend.name === 'instabox' ? ' and billed' : ''}. Anchi tries again every ten minutes and when you continue the task; deleting the task discards them.`,
         );
         throw new GuestError('SANDBOX_HOME_NOT_SAVED', reason);
       }
@@ -468,32 +502,21 @@ export class SandboxCells {
       },
     });
     const temporary = `${file}.${live.id}`;
-    let timer: NodeJS.Timeout | undefined;
-    // Over all of it: a command can also close its output and never end.
-    const late = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(
-        () => reject(new Error('it took too long')),
-        this.opts.saveTimeoutMs ?? HOME_SAVE_MS,
-      );
-    });
     const packed = pipeline(
       child.stdout,
       limit,
       createWriteStream(temporary, { mode: 0o600 }),
     ).then(() => ended);
-    packed.catch(() => {});
     try {
       // 1: a file changed while it was read.
-      const code = await Promise.race([packed, late]);
+      const limitMs = this.opts.saveTimeoutMs ?? HOME_SAVE_MS;
+      const code = await within(limitMs, packed, () => limit.destroy());
       if (code !== 0 && code !== 1) throw new Error(`tar ended with ${code}`);
       renameSync(temporary, file);
     } catch (err) {
-      child.kill('SIGKILL');
-      limit.destroy();
+      abandon(child);
       rmSync(temporary, { force: true });
       throw err;
-    } finally {
-      clearTimeout(timer);
     }
   }
 
@@ -501,15 +524,10 @@ export class SandboxCells {
     const file = this.home(task);
     if (!existsSync(file)) return;
     const child = live.backend.spawn(live.id, ['sh', '-c', 'exec tar -xz -C /home/agent'], 'agent');
-    child.stdout.resume();
-    child.stderr.resume();
-    const ended = new Promise<number>((resolve, reject) => {
-      child.on('error', reject);
-      child.on('close', (code) => resolve(code ?? -1));
+    const r = await feed(child, createReadStream(file), STEP_MS).catch((err: Error) => {
+      throw new GuestError('SANDBOX_HOME_NOT_RESTORED', err.message);
     });
-    ended.catch(() => {});
-    await pipeline(createReadStream(file), child.stdin);
-    if ((await ended) !== 0) throw new GuestError('SANDBOX_HOME_NOT_RESTORED', task);
+    if (r.code !== 0) throw new GuestError('SANDBOX_HOME_NOT_RESTORED', task);
   }
 
   /** Saves the live cell's home, which the services then scan for real credentials. */

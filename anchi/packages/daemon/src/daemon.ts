@@ -248,6 +248,7 @@ export class Daemon {
   private preparing: Runtime | undefined;
   private hostRun: typeof hostOutput;
   private awsTimer?: NodeJS.Timeout;
+  private sweepTimer?: NodeJS.Timeout;
   private purgeTimer?: NodeJS.Timeout;
   private hostLoginTimer?: NodeJS.Timeout;
   private hostLoginDebounce?: NodeJS.Timeout;
@@ -1770,6 +1771,10 @@ export class Daemon {
     purge();
     this.purgeTimer = setInterval(purge, 6 * 3600_000);
     this.purgeTimer.unref();
+    this.sweepTimer = setInterval(() => {
+      if (this.vm instanceof HostTransport) this.vm.sandboxes?.sweep();
+    }, 10 * 60_000);
+    this.sweepTimer.unref();
     this.awsTimer = setInterval(() => void this.refreshAws(), AWS_REFRESH_EVERY_MS);
     this.awsTimer.unref();
     this.log(`daemon ${process.pid} listening on ${layout.socketFile}`);
@@ -1830,6 +1835,7 @@ export class Daemon {
     clearInterval(this.purgeTimer);
     clearInterval(this.hostLoginTimer);
     clearInterval(this.awsTimer);
+    clearInterval(this.sweepTimer);
     for (const w of this.watchers) w.close();
     for (const p of this.clients.values()) p.close();
     await new Promise<void>((resolve) =>

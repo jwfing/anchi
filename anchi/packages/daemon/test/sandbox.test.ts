@@ -20,7 +20,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CellSession } from '../src/cell.ts';
-import { Guest, type GuestTransport } from '../src/guest.ts';
+import { collect, feed, Guest, type GuestTransport } from '../src/guest.ts';
+import { Readable } from 'node:stream';
 import { hostExec, hostPaths } from '../src/host-placement.ts';
 import {
   codexPlaceholder,
@@ -343,6 +344,29 @@ describe('cells in sandboxes', () => {
     expect(readdirSync(join(dir, 'host/homes'))).toEqual([]);
   });
 
+  it('says that a sandbox could not be removed, and tries again', async () => {
+    const session = new CellSession('dev', start());
+    await session.ready;
+    backend.failDestroy = true;
+    session.close();
+    await session.exited();
+    cells.sweep();
+    await expect.poll(() => calls.filter((c) => c === 'destroy')).toHaveLength(2);
+    await expect.poll(async () => (await guest.listCells()).length).toBe(0);
+    expect(notices).toEqual([expect.stringMatching(/^dev: .*could not be removed/)]);
+    backend.failDestroy = false;
+    const other = new CellSession('other', start({ task: 'other' }));
+    await other.ready;
+    cells.sweep();
+    await expect
+      .poll(() => readFileSync(join(dir, 'host/sandboxes.json'), 'utf8'))
+      .not.toContain('"dev"');
+    // One in use is left alone.
+    expect((await guest.listCells()).map((c) => c.task)).toEqual(['other']);
+    other.close();
+    await other.exited();
+  });
+
   it('goes on without a sandbox that is gone', async () => {
     const session = new CellSession('dev', start());
     await session.ready;
@@ -536,6 +560,27 @@ describe('the sbx backend', () => {
     );
     await expect(new SbxBackend(bin).destroy('dev')).rejects.toThrow('SANDBOX_REMOVE_FAILED');
     await new SbxBackend(bin).destroy('gone');
+  });
+});
+
+describe('commands that do not end', () => {
+  const sh = (line: string) => spawn('sh', ['-c', line]);
+
+  it('are given up at the time limit, even when a child of theirs holds the output', async () => {
+    const r = await collect(sh('echo part; sleep 30 & sleep 30'), '', 300);
+    expect(r.code).toBe(-1);
+    expect(r.stdout).toContain('part');
+  });
+
+  it('are given up while they are sent a file, or after it', async () => {
+    const big = () => Readable.from([Buffer.alloc(4 << 20)]);
+    await expect(feed(sh('sleep 30 & sleep 30'), big(), 300)).rejects.toThrow('too long');
+    await expect(feed(sh('cat >/dev/null; sleep 30'), big(), 300)).rejects.toThrow('too long');
+    expect((await feed(sh('cat >/dev/null'), big(), 5000)).code).toBe(0);
+    expect(await feed(sh('echo no >&2; exit 3'), big(), 5000)).toMatchObject({
+      code: 3,
+      stderr: 'no\n',
+    });
   });
 });
 
