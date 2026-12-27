@@ -29,8 +29,11 @@ def main():
     conn = socket.socket(family, socket.SOCK_STREAM)
     try:
         conn.connect(address)
-    except OSError:
+    except (FileNotFoundError, ConnectionRefusedError):
         raise SystemExit(f'anchi-bridge: {missing}') from None
+    except OSError as err:
+        # Not "not running": the daemon may listen while this user cannot reach it.
+        raise SystemExit(f'anchi-bridge: cannot connect to {address}: {err.strerror or err}') from None
 
     def upstream():
         while chunk := os.read(0, 65536):

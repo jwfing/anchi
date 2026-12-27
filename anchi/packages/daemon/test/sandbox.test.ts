@@ -18,7 +18,7 @@ import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CellSession } from '../src/cell.ts';
 import { collect, feed, Guest, type GuestTransport } from '../src/guest.ts';
 import { Readable } from 'node:stream';
@@ -187,7 +187,8 @@ describe('cells in sandboxes', () => {
     session.close();
     await session.exited();
     expect(calls.slice(3)).toEqual(['unregister', 'save', 'destroy']);
-    expect(existsSync(socket)).toBe(false);
+    // The relay in the sandbox, a process of its own, removes its dead socket when its channel ends.
+    await vi.waitFor(() => expect(existsSync(socket)).toBe(false), 5000);
     expect(await guest.listCells()).toEqual([]);
     expect(statSync(join(dir, 'host/homes/dev.tgz')).mode & 0o777).toBe(0o600);
   });
