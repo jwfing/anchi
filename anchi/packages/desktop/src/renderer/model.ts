@@ -55,8 +55,7 @@ function append(known: StoredEvent[] | undefined, more: StoredEvent[]): StoredEv
 export function reduce(model: Model, action: Action): Model {
   switch (action.type) {
     case 'agents':
-      // Agents of another machine, from a daemon still in a team, cannot be opened here.
-      return { ...model, agents: action.agents.filter((a) => !a.peer) };
+      return { ...model, agents: action.agents };
     case 'tasks': {
       const tasks = action.replace ? {} : { ...model.tasks };
       for (const t of action.tasks) tasks[t.id] = t;

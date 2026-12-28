@@ -12,7 +12,7 @@ import {
 } from '@anchi/protocol';
 
 /**
- * Newline-delimited JSON-RPC over a stream: the daemon's socket, or a remote server's through SSH.
+ * Newline-delimited JSON-RPC over a stream: the daemon's socket.
  * Request: {id, method, params}; response: {id, result} | {id, error}; notification: {method, params}.
  * A frame over the limit or a line that is not JSON closes the connection.
  */
@@ -107,11 +107,7 @@ export class Peer extends EventEmitter {
 
 /** Typed client for the daemon socket. */
 export class DaemonClient {
-  private constructor(
-    private peer: Peer,
-    /** Sees every result before the caller does (a remote server's sign-in pages). */
-    private onResult?: (method: MethodName, result: unknown) => Promise<void>,
-  ) {}
+  private constructor(private peer: Peer) {}
 
   static connect(socketPath: string): Promise<DaemonClient> {
     return new Promise((resolve, reject) => {
@@ -121,20 +117,11 @@ export class DaemonClient {
     });
   }
 
-  /** A client over an already open stream, such as a bridge to a remote server's socket. */
-  static over(
-    stream: Duplex,
-    onResult?: (method: MethodName, result: unknown) => Promise<void>,
-  ): DaemonClient {
-    return new DaemonClient(new Peer(stream), onResult);
-  }
-
   async call<M extends MethodName>(
     method: M,
     ...params: Params<M> extends Record<string, never> ? [] : [Params<M>]
   ): Promise<Result<M>> {
     const result = (await this.peer.request(method, params[0] ?? {})) as Result<M>;
-    await this.onResult?.(method, result);
     return result;
   }
 

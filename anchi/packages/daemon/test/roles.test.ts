@@ -293,12 +293,5 @@ it('says where a task runs, whether its files stay, and when a reply starts over
   expect(hub.sandboxOf(result.task)?.emptied).toBe(true);
   files = { ...gone, saved: () => true };
   expect(hub.sandboxOf(result.task)?.emptied).toBe(false);
-  store.setPeer(result.task, {
-    kind: 'execution',
-    root: { node: 'a'.repeat(32), task: id },
-    parent: null,
-    lineage: [`${'a'.repeat(32)}/lead/${'b'.repeat(16)}`],
-  });
-  expect(hub.sandboxOf(result.task)?.emptied).toBe(false);
   expect(() => hub.sandboxOf('t-none')).toThrow(/not found|unknown/);
 });

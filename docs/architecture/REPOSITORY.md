@@ -22,7 +22,7 @@ The monorepo follows trust boundaries. Deployed script and guest paths stay stab
 | `services/auth.py`, `x_auth.py`, `reddit_auth.py`, `vault.py`, `policy.py`, `server.py` and `*_admin.py` | Vault, credential service, policy service and their administration |
 | `guest/` | Guest bring-up on a remote server (`bootstrap.sh`), service and agent-team installers, live checks; `cell.env` owns UID and version pins, `arch.sh` maps architecture and holds the guest helpers |
 | `systemd/` | Service identities, sockets and resource limits |
-| `scripts/` | Host entry points (`anchi`, `remote.sh`, `server-install.sh`, `vault.mjs`), the guest installers run on a remote server (`up.sh`, `install-anchi.sh`) and explicit live checks (`verify.sh`, `verify-host.sh`, `anchi-acceptance.sh`) |
+| `scripts/` | Host entry points (`anchi`, `vault.mjs`), the guest installers run on a remote server (`up.sh`, `install-anchi.sh`) and explicit live checks (`verify.sh`, `verify-host.sh`, `anchi-acceptance.sh`) |
 | `tests/` | Offline tests of the trusted services |
 | `poc/` | Phase 0 spikes and their recorded results |
 | `landing/` | Static landing page, not part of the product |
@@ -30,7 +30,7 @@ The monorepo follows trust boundaries. Deployed script and guest paths stay stab
 
 ## Call direction
 
-TUI, CLI or desktop app → daemon socket (0600) → daemon → fixed `anchi-cell`/`anchi-image` and administration commands over `sudo -n` on the remote server the daemon runs on (the host placement answers them from its own services process instead) → task cell runner (its stdio). A remote server's client reaches the socket through `anchi-bridge` over SSH (`daemon/src/remote.ts`).
+TUI, CLI or desktop app → daemon socket (0600) → daemon → fixed `anchi-cell`/`anchi-image` and administration commands over `sudo -n` on the remote server the daemon runs on (the host placement answers them from its own services process instead) → task cell runner (its stdio).
 
 Cell runtime → in-cell MCP server → runner → daemon, for Anchi tools (delegation, task status). The daemon decides from the task and agent it attached to the cell.
 

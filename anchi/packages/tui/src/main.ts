@@ -5,22 +5,11 @@ import { createInterface } from 'node:readline';
 import { styleText } from 'node:util';
 import { homeLayout } from '@anchi/core';
 import {
-  addServer,
   APP_VERSION,
   connectOrStart,
-  chosenServer,
   connectIfListening,
-  connectRemote,
-  daemonNotRunning,
   type DaemonClient,
   installAutostart,
-  listServers,
-  probeServer,
-  removeServer,
-  resolveServer,
-  saveServer,
-  serverName,
-  type ServerTarget,
   tryConnect,
   uninstallAutostart,
   REPO_ROOT,
@@ -35,7 +24,7 @@ import type {
 } from '@anchi/protocol';
 import { TOKEN_CONNECTOR_IDS, type TokenConnectorId } from '@anchi/protocol';
 import type { HostStatus, RuntimeId } from '@anchi/protocol';
-import { Command } from 'commander';
+import { Command, Option } from 'commander';
 import { sandboxesLeftText, TerminalRenderer } from './render.ts';
 import { sanitizeJson, sanitizeLine, sanitizeLines } from '@anchi/core';
 import { selfUpdate } from './update.ts';
@@ -78,26 +67,9 @@ function fail(message: string): never {
   process.exit(1);
 }
 
-/** Set before any command runs, from --server, ANCHI_SERVER or the saved choice. */
-let server: ServerTarget = { kind: 'local' };
-
-/** The daemon of the chosen server; a local one is started first if needed. */
+/** This computer's daemon, started first if needed. */
 function connect(): Promise<DaemonClient> {
-  return server.kind === 'local' ? connectOrStart(layout) : connectRemote(server);
-}
-
-/** The daemon if it runs; a remote server's must, so its failure is reported. */
-async function connectIfRunning(): Promise<DaemonClient | undefined> {
-  return server.kind === 'local'
-    ? tryConnect(layout)
-    : connect().catch((e: Error) => fail(e.message));
-}
-
-/** Commands that act on this computer's files or login session, not on the server. */
-function localOnly(what: string) {
-  if (server.kind === 'remote') {
-    fail(`${what} acts on this computer, not on ${server.name}; run it on the server itself`);
-  }
+  return connectOrStart(layout);
 }
 
 async function withClient<T>(fn: (c: DaemonClient) => Promise<T>): Promise<T> {
@@ -182,80 +154,12 @@ async function follow(client: DaemonClient, task: TaskRow, verbose: boolean): Pr
 const program = new Command('anchi').description('Anchi (安栖): a secured agent team');
 const appVersion = APP_VERSION;
 program.version(appVersion);
-program
-  .option(
-    '--server <target>',
-    'the server to use: local, a name from anchi server ls, instabox:<machine> or ssh:<[user@]host> (default: ANCHI_SERVER, else the saved one, else local)',
-  )
-  .hook('preAction', () => {
-    try {
-      server = chosenServer(layout.root, (program.opts() as { server?: string }).server);
-    } catch (err) {
-      fail((err as Error).message);
-    }
-  });
-
-/** The saved servers, `*` before the one in use; a target in use that is not saved comes last. */
-function printServers() {
-  const using = serverName(server);
-  const servers = listServers(layout.root);
-  if (!servers.some((s) => s.target === using)) servers.push({ name: using, target: using });
-  const width = Math.max(...servers.map((s) => s.name.length));
-  for (const s of servers) {
-    const where = s.target === 'local' ? 'this computer' : s.name === s.target ? '' : s.target;
-    console.log(`${s.target === using ? '*' : ' '} ${s.name.padEnd(width)}  ${where}`.trimEnd());
-  }
-}
-
-/** The result of `fn`, or its error as the failure of the command. */
-function orFail<T>(fn: () => T): T {
-  try {
-    return fn();
-  } catch (err) {
-    fail((err as Error).message);
-  }
-}
-
-const serverCmd = program
-  .command('server [server]')
-  .description(
-    'List the saved servers, * before the one in use, or use one: local, a saved name, instabox:<machine> or ssh:<[user@]host>',
-  )
-  .action(async (choice?: string) => {
-    if (choice === undefined) return printServers();
-    const chosen = orFail(() => resolveServer(layout.root, choice));
-    if (chosen.kind === 'remote') {
-      const probe = await probeServer(chosen);
-      if (probe.kind === 'bridge-missing') {
-        fail(`${probe.detail}; install Anchi there from a checkout: ${probe.hint}`);
-      }
-      if (probe.kind !== 'ok') fail(probe.detail);
-    }
-    saveServer(layout.root, chosen);
-    console.log(`using ${chosen.kind === 'local' ? 'the daemon on this computer' : chosen.name}`);
-  });
-serverCmd
-  .command('ls')
-  .description('List the saved servers, * before the one in use')
-  .action(printServers);
-serverCmd
-  .command('add <name> <target>')
-  .description(
-    'Save a remote server under a short name: instabox:<machine> or ssh:<[user@]host>, any Debian or Ubuntu host SSH reaches with a key',
-  )
-  .action((name: string, target: string) => {
-    const added = orFail(() => addServer(layout.root, name, target));
-    console.log(`saved ${added.name} (${added.target}); use it with: anchi server ${added.name}`);
-  });
-serverCmd
-  .command('rm <name>')
-  .description('Forget a saved server; local is used from then on if it was in use')
-  .action((name: string) => {
-    const removed = orFail(() => removeServer(layout.root, name));
-    const local =
-      removed.target === serverName(server) ? '; using the daemon on this computer' : '';
-    console.log(`removed ${removed.name} (${removed.target})${local}`);
-  });
+// Desktop apps up to 0.5 call `anchi --server local daemon …` while they upgrade to this version.
+program.addOption(new Option('--server <target>').hideHelp()).hook('preAction', () => {
+  const { server } = program.opts() as { server?: string };
+  if (server !== undefined && server !== 'local')
+    fail('anchi uses the daemon of this computer only; remote servers are no longer supported');
+});
 
 program
   .command('update')
@@ -749,103 +653,6 @@ const agentsCmd = program
   .command('agents')
   .description('List or manage agents')
   .option('--json', 'Print the agent array as JSON');
-const teamCmd = program
-  .command('team')
-  .description('Manage peer teams and legacy remote execution members');
-teamCmd
-  .command('network')
-  .description('Configure this daemon’s mutually authenticated peer listener')
-  .requiredOption('--label <label>', 'Machine name in the team directory')
-  .requiredOption('--address <url>', 'tls://host:port reachable from all team machines')
-  .option('--listen <host>', 'Local bind address', '0.0.0.0')
-  .option('--port <port>', 'Local listening port', '9847')
-  .action((opts) =>
-    withClient(async (client) => {
-      const record = await client.call('peers.configure', {
-        label: opts.label,
-        address: opts.address,
-        listen: opts.listen,
-        port: Number(opts.port),
-      });
-      console.log(`${sanitizeLine(record.label)} · ${record.node} · ${record.address}`);
-    }),
-  );
-teamCmd
-  .command('peers')
-  .description('Show the synchronized team directory')
-  .option('--json', 'Print nodes and global agent ids as JSON')
-  .action((opts) =>
-    withClient(async (client) => {
-      const directory = await client.call('peers.directory');
-      if (opts.json) {
-        console.log(JSON.stringify(sanitizeJson(directory), null, 2));
-        return;
-      }
-      if (!directory.configured)
-        console.log('Configure this machine with anchi team network first.');
-      for (const node of directory.nodes) {
-        console.log(
-          `${sanitizeLine(node.label)} · ${node.online ? 'online' : 'offline'} · ${node.node}`,
-        );
-        for (const agent of node.agents)
-          console.log(
-            `  ${node.node}/${agent.id}/${agent.generation}  ${sanitizeLine(agent.name)}`,
-          );
-      }
-    }),
-  );
-teamCmd
-  .command('join <server>')
-  .description('Pair with a configured machine through its owner connection; discover its team')
-  .option('-y, --yes', 'Trust the machine and its team without prompting')
-  .action((name: string, opts: { yes?: boolean }) =>
-    withClient(async (client) => {
-      const target = resolveServer(layout.root, name);
-      const remote =
-        target.kind === 'local' ? await connectOrStart(layout) : await connectRemote(target);
-      try {
-        const own = await client.call('peers.identity');
-        const peer = await remote.call('peers.identity');
-        if (own.node === peer.node) throw new Error('Choose a different machine.');
-        console.log(
-          `Trust ${sanitizeLine(peer.label)} (${peer.node}) at ${peer.address}. Its daemon may assign work, relay its task approvals and change team membership.`,
-        );
-        if (
-          !opts.yes &&
-          (!process.stdin.isTTY ||
-            (await ask('Join this trusted machine and its team? [y/N] ')).toLowerCase() !== 'y')
-        )
-          return;
-        await client.call('peers.admit', { record: peer });
-        await remote.call('peers.admit', { record: own });
-        console.log(
-          'Paired. Direct peer traffic requires the advertised addresses to be reachable.',
-        );
-      } finally {
-        remote.close();
-      }
-    }),
-  );
-teamCmd
-  .command('revoke <node>')
-  .description('Revoke a machine identity throughout the reachable team')
-  .option('-y, --yes', 'Revoke without prompting')
-  .action((node: string, opts: { yes?: boolean }) =>
-    withClient(async (client) => {
-      if (
-        !opts.yes &&
-        (!process.stdin.isTTY ||
-          (
-            await ask(
-              `Permanently revoke ${sanitizeLine(node)}? Running work there is not cancelled. [y/N] `,
-            )
-          ).toLowerCase() !== 'y')
-      )
-        return;
-      await client.call('peers.remove', { node });
-      console.log('Revocation saved; disconnected members learn it when they reconnect.');
-    }),
-  );
 agentsCmd
   .command('delegates <id>')
   .description('List or edit which agents this agent may delegate work to')
@@ -873,7 +680,7 @@ agentsCmd
         }
         const current = settings.current.delegates;
         if (current === undefined)
-          throw new Error('Update this machine’s daemon to edit delegation with this command.');
+          throw new Error('Update the daemon to edit delegation with this command.');
         const delegates = opts.clear
           ? []
           : opts.allow !== undefined
@@ -901,50 +708,6 @@ agentsCmd
           return;
         await client.call('agents.update', { agentId, patch, apply: true, base: preview.base });
         console.log(`Saved delegation for @${sanitizeLine(agentId)}.`);
-      }),
-  );
-teamCmd
-  .command('nodes')
-  .description('List execution nodes saved on the team coordinator')
-  .action(() =>
-    withClient(async (client) => {
-      for (const node of await client.call('team.nodes'))
-        console.log(`${node.name}\t${node.target}`);
-    }),
-  );
-teamCmd
-  .command('add <id>')
-  .description('Add a team member using an existing agent on an execution node')
-  .requiredOption('--node <name>', 'Saved server alias on the coordinator')
-  .requiredOption('--agent <id>', 'Existing agent id on that node')
-  .option('--preview', 'Review the member configuration without saving')
-  .option('-y, --yes', 'Save without an interactive prompt')
-  .action(
-    (agentId: string, opts: { node: string; agent: string; preview?: boolean; yes?: boolean }) =>
-      withClient(async (client) => {
-        const p = await client.call('team.preview', {
-          agentId,
-          execution: { server: opts.node, agent: opts.agent },
-        });
-        try {
-          console.log(p.agentYaml);
-          for (const warning of p.warnings) console.log(`Warning: ${sanitizeLine(warning)}`);
-          if (p.errors.length) throw new Error(p.errors.join('; '));
-          if (opts.preview) return;
-          if (!opts.yes && !process.stdin.isTTY)
-            throw new Error('Review with --preview, then use --yes to save without a terminal');
-          if (
-            !opts.yes &&
-            (await ask(`Add @${agentId} to this team? [y/N] `)).toLowerCase() !== 'y'
-          )
-            return;
-          await client.call('builder.apply', { proposalId: p.id });
-          console.log(
-            `Added @${agentId} on ${opts.node}. Assign work with anchi run ${agentId} "your task".`,
-          );
-        } finally {
-          await client.call('builder.discard', { proposalId: p.id });
-        }
       }),
   );
 agentsCmd
@@ -994,9 +757,7 @@ agentsCmd.action((opts: { json?: boolean }) =>
     for (const a of list) {
       const extra = a.error
         ? styleText('red', ` ${sanitizeLine(a.error)}`)
-        : a.execution
-          ? ` ${a.execution.server}/@${a.execution.agent}`
-          : ` ${a.runtime ?? '-'} · ${a.connectors.join(',') || '-'} · ${a.image}`;
+        : ` ${a.runtime ?? '-'} · ${a.connectors.join(',') || '-'} · ${a.image}`;
       console.log(`${a.id.padEnd(14)} ${a.status.padEnd(8)}${extra}`);
     }
   }),
@@ -1254,7 +1015,9 @@ setup
 
 setup
   .command('install')
-  .description('Install or update the services on a remote server and build the base image')
+  .description(
+    'Install or update the services of a Linux machine (ANCHI_GUEST=local) and build the base image',
+  )
   .option('-y, --yes', 'do not ask for confirmation')
   .action((opts: { yes?: boolean }) =>
     runSetup(
@@ -1570,25 +1333,16 @@ daemon
   .command('stop')
   .description('Stop the daemon; its cells are scanned and closed, running turns end')
   .action(async () => {
-    const client = await connectIfRunning();
+    const client = await tryConnect(layout);
     if (!client) return console.log('daemon not running');
     await client.call('daemon.shutdown');
     client.close();
     // The daemon accepts the request before it has saved sandbox homes and exited. Only a
-    // missing socket proves it gone; an SSH or network failure leaves that open.
+    // missing socket proves it gone.
     const isUp = async () => {
-      if (server.kind === 'local') {
-        const c = await connectIfListening(layout);
-        c?.close();
-        return c !== undefined;
-      }
-      try {
-        (await connectRemote(server, () => {}, 15_000)).close();
-        return true;
-      } catch (err) {
-        if (daemonNotRunning(err)) return false;
-        throw err;
-      }
+      const c = await connectIfListening(layout);
+      c?.close();
+      return c !== undefined;
     };
     const { gone, error } = await waitUntilGone(isUp, 60_000);
     if (!gone) {
@@ -1606,7 +1360,7 @@ daemon
     'Whether the daemon runs, with its pid, home, start time, clients and cells, as JSON',
   )
   .action(async () => {
-    const client = await connectIfRunning();
+    const client = await tryConnect(layout);
     if (!client) return console.log('daemon not running');
     console.log(jsonOut(await client.call('daemon.status')));
     client.close();
@@ -1615,14 +1369,12 @@ daemon
   .command('install')
   .description('Run the daemon at login (launchd on macOS, a systemd user unit on Linux)')
   .action(() => {
-    localOnly('daemon install');
     console.log(`installed ${installAutostart(layout)}`);
   });
 daemon
   .command('uninstall')
   .description('Stop running the daemon at login')
   .action(() => {
-    localOnly('daemon uninstall');
     console.log(uninstallAutostart() ? 'uninstalled' : 'not installed');
   });
 

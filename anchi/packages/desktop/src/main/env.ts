@@ -22,8 +22,7 @@ export function mergePath(current: string, login: string | undefined, home: stri
 
 /**
  * An app opened from the Finder, the Dock or a desktop menu gets the system's minimal PATH, which
- * has neither the installer's `anchi` nor `instabox` or other tools a remote server is reached
- * with. Take the login shell's PATH, as a terminal has it; give up after a few seconds.
+ * has neither the installer's `anchi` nor the user's own tools. Take the login shell's PATH, as a terminal has it; give up after a few seconds.
  */
 export function loginShellPath(
   shell = process.env.SHELL || '/bin/sh',

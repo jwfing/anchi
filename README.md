@@ -28,8 +28,8 @@ The same team in the terminal: [TUI preview](docs/assets/tui-team.svg).
 
 | Placement | Where | What it does |
 |---|---|---|
-| This computer ([host placement](docs/HOST_PLACEMENT.md), the default) | macOS on Apple Silicon or Linux x86_64 | Your own `claude` and `codex` sessions keep running as before, inside their runtimes' sandboxes, with their traffic routed through Anchi's proxy. Connected credentials never enter the session: it sees placeholders, the proxy injects the real value on the service's hosts, and high-risk writes wait for your approval. Needs only the `openssl` command line. No agent cells. |
-| A remote server ([remote server](docs/REMOTE_SERVER.md)) | A Linux server you can SSH into (Debian 12+ / Ubuntu 22.04+, for example an [instabox](https://instabox.dev) VM) | The agent team: each task runs in a disposable, network-isolated cell, with the trusted services beside it on the same machine. The desktop app, TUI and CLI reach it over SSH. |
+| This computer ([host placement](docs/HOST_PLACEMENT.md), the default) | macOS on Apple Silicon or Linux x86_64 | Your own `claude` and `codex` sessions keep running as before, inside their runtimes' sandboxes, with their traffic routed through Anchi's proxy. Connected credentials never enter the session: it sees placeholders, the proxy injects the real value on the service's hosts, and high-risk writes wait for your approval. Needs only the `openssl` command line. With [task sandboxes](docs/HOST_PLACEMENT.md#agents-in-task-sandboxes) on, agents work too, each task in a sandbox of its own here or in the cloud. |
+| A Linux server ([guide](docs/REMOTE_SERVER.md)) | Debian 12+ or Ubuntu 22.04+ on x86_64 | Anchi as a whole on that machine, which you use after logging in to it: each task runs in a disposable, network-isolated cell, with the trusted services beside it. For what task sandboxes cannot do yet, such as Hermes, polling triggers, Gmail and Notion. |
 
 ## What you can do
 
@@ -39,7 +39,7 @@ The same team in the terminal: [TUI preview](docs/assets/tui-team.svg).
 - **Review writes that need approval.** Set `approvals: {github: ask}` to hold GitHub writes.
   Listed high-risk operations (merges, pushes to `main`, deletions, access changes) are held by
   default, with explicit global and per-agent exceptions.
-- **Give agents separate jobs** on a remote server. Use different runtimes, instructions,
+- **Give agents separate jobs.** Use different runtimes, instructions,
   connectors and skills for development, review or operations. Agents can delegate to named
   teammates, run on schedules and poll for new items.
 - **Follow the work.** See running tasks, tool activity, results and delegation in the desktop
@@ -54,7 +54,7 @@ curl -fsSL https://anchi.elseward.xyz/install.sh | sh -s -- --desktop
 ```
 
 Open `~/Applications/Anchi.app` on macOS, or **Anchi** in the applications menu on Linux
-(`anchi-desktop` also opens it). The desktop app guides you through setup. For a server or
+(`anchi-desktop` also opens it). The desktop app guides you through setup. For a
 terminal-only workflow, see [terminal installation](docs/GETTING_STARTED.md#installer-options).
 
 The app bundles Node and its dependencies. No source checkout, pnpm or Python is needed on your
@@ -65,8 +65,8 @@ pin a version. Model usage consumes your subscription quota or API credit.
 On this computer, **Prepare** starts Anchi's services and unlocks the vault, and `anchi host
 enable` (or the card under **Settings**) writes the sandbox and proxy settings of Claude Code and
 Codex after a confirmation; `anchi host disable` restores them. Turn on task
-sandboxes under **Settings → Sandboxes**, make an agent with **New agent** and send a first task, such as "Explain what tools you have access to. Do not change anything." If a task
-fails, see [first-task troubleshooting and CLI examples](docs/FIRST_TASK.md).
+sandboxes under **Settings → Sandboxes**, make an agent with **New agent** and send a first task,
+such as "Explain what tools you have access to. Do not change anything." If a task fails, see [first-task troubleshooting and CLI examples](docs/FIRST_TASK.md).
 
 ## How access works
 
@@ -76,9 +76,8 @@ This computer:   claude / codex session (runtime sandbox)
                         ▼
                  Anchi daemon + host services: proxy, vault, approvals  →  APIs
 
-Remote server:   Desktop / TUI / CLI ──SSH──▶ daemon
-                                                ├─ untrusted task cells (runtime, tools, skills)
-                                                └─ trusted proxy + vault + connector services → APIs
+Agents:          Desktop / TUI / CLI ──▶ Anchi daemon ──▶ one sandbox per task (untrusted: runtime, tools, skills)
+                                              └─ proxy, vault, approvals ◀── its requests, with placeholders  →  APIs
 ```
 
 The proxy substitutes credentials for allowed API requests; trusted connector services perform
@@ -87,7 +86,7 @@ credentials.
 
 | Control | Default and limits |
 |---|---|
-| Connectors | Only those listed on the agent (on this computer: those you connected). Available: GitHub, AWS, Linear, PostHog, Sentry, Firecrawl, Figma, Discord, Gmail, Drive, Notion, Slack, [X](docs/X_SETUP.md) and [Reddit](docs/REDDIT_SETUP.md). X and Reddit publishing asks for approval unless set to `auto`, which lets agents post under your account without a person. Gmail is read-only; Discord supports REST only. Service connectors run on a remote server only. |
+| Connectors | Only those listed on the agent (on this computer: those you connected). Available: GitHub, AWS, Linear, PostHog, Sentry, Firecrawl, Figma, Discord, Gmail, Drive, Notion, Slack, [X](docs/X_SETUP.md) and [Reddit](docs/REDDIT_SETUP.md). X and Reddit publishing asks for approval unless set to `auto`, which lets agents post under your account without a person. Gmail is read-only; Discord supports REST only. Service connectors other than Slack need Anchi on a Linux server. |
 | Network | Omitting `egress` allows public Internet access. `egress: []` allows runtime and configured connector hosts only; a nonempty list adds hosts. Firecrawl can fetch remote URLs outside this list. |
 | Writes | Ordinary writes can run automatically. `approvals: {connector: ask}` holds that connector's writes. Listed high-risk patterns are held by default; `highRisk.disable` can exempt patterns globally or per agent (also from the agent settings panel). Explicit `ask` still holds those writes. |
 | Files | On this computer the runtime's own sandbox decides what a session may read and write; Anchi denies its credential files. In a cell an agent has its own persistent home and nothing of yours. |
@@ -102,7 +101,8 @@ exceptions and private reporting route.
 | Goal | Guide |
 |---|---|
 | Protect your own `claude` and `codex` sessions | [Host placement](docs/HOST_PLACEMENT.md) |
-| Set up a server for the agent team | [Remote server](docs/REMOTE_SERVER.md) |
+| Choose where agents' tasks run | [Task sandboxes](docs/HOST_PLACEMENT.md#agents-in-task-sandboxes) |
+| Run Anchi on a Linux server | [Linux server](docs/REMOTE_SERVER.md) |
 | Finish a first task without a business account | [First task](docs/FIRST_TASK.md) |
 | Add a connector or teammate | [Agent team](docs/AGENT_TEAM.md) |
 | Use keyboard navigation and the command palette | [TUI keys](docs/KEYBINDINGS.md) |

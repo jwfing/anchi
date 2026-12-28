@@ -1770,20 +1770,6 @@ h2 {
   background: var(--muted);
 }
 
-.peer-enroll {
-  display: flex;
-  align-items: flex-end;
-  flex-wrap: wrap;
-  gap: 12px;
-  margin: 16px 0;
-}
-
-.peer-enroll .field {
-  flex: 0 1 360px;
-  min-width: 220px;
-  margin: 0;
-}
-
 /* Settings: its sections beside the page of the one that is open. */
 .settings {
   flex: 1;

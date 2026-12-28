@@ -200,7 +200,7 @@ The phase 0 spikes are complete; see the [PoC summary](../../poc/README.md). Pha
 
 **After phase 3:** Linux hosts, key bindings, the agent settings panel and builder inventory, deleting agents, retrying failed tasks. Open requests are in the [backlog](BACKLOG.md).
 
-**Multiple execution nodes:** a coordinator owns the logical team and complete task tree. Members may bind to an existing agent on a saved server with `execution: {server, agent}`. The coordinator dispatches idempotent turns and polls events, team calls and approvals through SSH. Execution nodes retain their profiles, cells, credentials and policy. Both sides check delegation grants; the coordinator checks child ownership, cycles and global tree limits. See [Remote server](../REMOTE_SERVER.md#one-team-multiple-execution-nodes) and the `team.*` contracts. Automatic node placement, failover to another node and filesystem synchronization are not implemented.
+**One daemon:** agents of different daemons do not communicate. Linking daemons (a coordinator with execution nodes, then equal peers) was built and removed in favour of [task sandboxes](../HOST_PLACEMENT.md#agents-in-task-sandboxes), which one daemon creates where the work should run.
 
 ## Known risks
 

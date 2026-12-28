@@ -1,10 +1,10 @@
 # Agent team
 
-Anchi runs a secured team of Codex, Claude Code and Hermes agents on a [remote server](REMOTE_SERVER.md). Each task runs in a disposable cell on that server, and each agent gets only the connectors, hosts, directories, skills and delegates in its configuration. Credentials stay in the server's vault: an egress proxy adds GitHub, AWS, Linear, PostHog, Sentry, Firecrawl, Figma, Discord and model credentials to the agent's requests on the way out, and trusted services act for it on Gmail, Drive, Notion, Slack, X and Reddit. This guide covers installation, connecting accounts, creating agents and running tasks. The design is in [Agent team design](architecture/AGENT_TEAM_DESIGN.md), the interfaces are in [Agent team contracts](architecture/AGENT_TEAM_CONTRACTS.md), and the boundaries are in [Security](../SECURITY.md#agent-team-task-cells-and-the-egress-proxy).
+Anchi runs a secured team of Codex, Claude Code and Hermes agents in [task sandboxes](HOST_PLACEMENT.md#agents-in-task-sandboxes), or in task cells on a [Linux server](REMOTE_SERVER.md). Each task runs in a disposable sandbox or cell, and each agent gets only the connectors, hosts, directories, skills and delegates in its configuration. Credentials stay in the server's vault: an egress proxy adds GitHub, AWS, Linear, PostHog, Sentry, Firecrawl, Figma, Discord and model credentials to the agent's requests on the way out, and trusted services act for it on Gmail, Drive, Notion, Slack, X and Reddit. This guide covers installation, connecting accounts, creating agents and running tasks. The design is in [Agent team design](architecture/AGENT_TEAM_DESIGN.md), the interfaces are in [Agent team contracts](architecture/AGENT_TEAM_CONTRACTS.md), and the boundaries are in [Security](../SECURITY.md#agent-team-task-cells-and-the-egress-proxy).
 
 ## Install
 
-Install Anchi with [Getting started](GETTING_STARTED.md) and set up a [remote server](REMOTE_SERVER.md); agent tasks are refused on your own computer, which runs the [host placement](HOST_PLACEMENT.md). This guide uses
+Install Anchi with [Getting started](GETTING_STARTED.md) and turn on [task sandboxes](HOST_PLACEMENT.md#agents-in-task-sandboxes); without them agent tasks are refused. This guide uses
 the installed `anchi` command. From a source checkout, use `scripts/anchi` instead; only source
 development needs Node and pnpm. With no arguments, `anchi` opens the TUI.
 
@@ -200,18 +200,16 @@ recipient also requires a native confirmation naming the machine. This grants pe
 delegate tasks, not permission to approve the recipient's writes. Removing every selection
 revokes delegation, including inherited grants. Missing agents and self-delegation are refused.
 
-For example, to let `project-manager` delegate to `pr-approve` on the saved server `newuser`,
+For example, to let `project-manager` delegate to `pr-approve`,
 while keeping its other delegates:
 
 ```bash
-anchi --server newuser agents delegates project-manager --allow pr-approve --preview
-anchi --server newuser agents delegates project-manager --allow pr-approve --yes
+anchi agents delegates project-manager --allow pr-approve --preview
+anchi agents delegates project-manager --allow pr-approve --yes
 ```
 
 Omit the options to list the current allowlist. Use `--revoke pr-approve` to remove one grant,
-or `--clear` to revoke all. Update the daemon on that machine before using the new editors;
-older daemons show the existing allowlist read-only. A team member with an execution node can
-edit its coordinator allowlist here; the execution profile must also allow those delegates.
+or `--clear` to revoke all.
 Saving reloads the allowlist without restarting the daemon. Retry a previously refused
 delegation; Anchi does not replay it automatically.
 
@@ -229,8 +227,8 @@ At the bottom, the panel shows what it cannot change: template, image, sandbox, 
 
 ## Delete an agent
 
-In the desktop app, open the agent's **Settings → Delete agent…**. The preview names its
-machine and lists the affected tasks, delegated tasks, triggers, server files and delegation
+In the desktop app, open the agent's **Settings → Delete agent…**. The preview
+lists the affected tasks, delegated tasks, triggers, server files and delegation
 references. Type the exact agent id, choose **Continue to confirmation**, then confirm in the
 native dialog. Cancel leaves the agent unchanged. A disconnected or replaced connection, or
 changed deletion effects while the native dialog is open, requires a new review.
@@ -252,16 +250,8 @@ The cell manager refuses the removal while the agent has a cell or anything unde
 
 ## Teams, approvals, triggers and skills
 
-A team can span local and remote machines as equal peers: join one trusted
-member with `anchi team` and select its agents in Delegation. See
-[Equal peer teams](REMOTE_SERVER.md#equal-peer-teams) for reachability, permissions and recovery.
-
-The older coordinator mode remains available: keep one daemon as its coordinator and add members
-with `anchi team add <id> --node <saved-server> --agent <remote-id>` or **Agent builder → Run
-on** in the desktop app. Members still delegate by logical agent id, and their task tree,
-results, usage and approvals appear together. Credentials and execution policy stay on the
-chosen node. See [One team, multiple execution nodes](REMOTE_SERVER.md#one-team-multiple-execution-nodes)
-for setup, grants, recovery and file-sharing limits.
+An agent hands work to other agents of the same daemon that its file names, or makes temporary
+task agents from [roles](ROLES.md).
 
 ```yaml
 # ~/.anchi/agents/lead.yaml

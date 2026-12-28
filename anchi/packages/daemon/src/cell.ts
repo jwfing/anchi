@@ -38,11 +38,11 @@ const START_HINTS: Record<string, string> = {
   SANDBOX_RUNTIME_UNSUPPORTED: 'task sandboxes run Claude Code and Codex agents',
   SANDBOX_MODE_UNSUPPORTED: 'the sandbox is the boundary; set the agent’s `sandbox` to `cell`',
   SANDBOX_CONNECTOR_UNSUPPORTED:
-    'this connector runs on a remote server only; remove it from the agent',
+    'task sandboxes cannot use this connector; remove it from the agent',
   AGENT_HOME_LINK:
     "a link, file or directory is in the way of a file Anchi writes in the agent's home in the guest (the path after the colon); remove it there (see Troubleshooting) or delete the agent",
   DISK_FULL:
-    "the guest disk that holds /var/lib/anchi has under 512 MB free; free space there (agents' homes under /var/lib/anchi/agents, image layers under /var/lib/anchi/layers), or give it more: a remote server can keep that data on a larger disk with scripts/remote.sh <server> --data-dir <path> (see docs/REMOTE_SERVER.md), and a Lima VM is recreated with a larger disk",
+    "the guest disk that holds /var/lib/anchi has under 512 MB free; free space there (agents' homes under /var/lib/anchi/agents, image layers under /var/lib/anchi/layers), or give it more (see docs/REMOTE_SERVER.md)",
 };
 
 /** What the user can do about a guest error that stops a cell from starting. */

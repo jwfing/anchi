@@ -122,14 +122,14 @@ export function updateRoleFile(
     if (connector in role.access) continue;
     const c = opts.inventory?.connectors.find((x) => x.id === connector);
     if (c?.unsupported)
-      warnings.push(`${connector} works on a remote server only: tasks fail here`);
+      warnings.push(`${connector} does not work in task sandboxes: tasks fail here`);
     else if (c?.connected === false) warnings.push(`${connector} is not connected yet`);
   }
   for (const runtime of patch.runtimes ?? []) {
     if (role.runtimes.includes(runtime)) continue;
     const r = opts.inventory?.runtimes?.find((x) => x.id === runtime);
     if (r?.unsupported)
-      warnings.push(`runtime ${runtime} works on a remote server only: tasks fail here`);
+      warnings.push(`runtime ${runtime} does not work in task sandboxes: tasks fail here`);
     else if (r?.connected === false) warnings.push(`runtime ${runtime} is not connected yet`);
   }
   const result: RoleUpdate = {

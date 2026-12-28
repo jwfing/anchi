@@ -1,15 +1,5 @@
-import type { PeerTaskInfo, PeerDirectory, PeerNetworkConfig, PeerRecord } from './peers.ts';
 import type { RuntimeId } from './cell.ts';
 import type { RuntimeEvent } from './events.ts';
-import type {
-  Execution,
-  TeamDescription,
-  TeamKey,
-  TeamOrigin,
-  TeamReply,
-  TeamRun,
-  TeamSnapshot,
-} from './team.ts';
 
 /**
  * Daemon ⇄ client (TUI, CLI): JSON-RPC over the daemon's Unix socket, mode 0600 in the
@@ -20,11 +10,6 @@ import type {
 export type TaskStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
 
 export interface TaskRow {
-  peer?: PeerTaskInfo;
-  /** Actual execution location, if this task belongs to a remote team member. */
-  execution?: Execution;
-  /** Trusted coordinator provenance of an execution-node task. */
-  teamOrigin?: TeamOrigin;
   id: string;
   agentId: string;
   /** What started the task: `user`, `delegation`, `schedule` or `poll`. */
@@ -89,15 +74,12 @@ export interface StoredEvent {
 export type AgentStatus = 'idle' | 'working' | 'error';
 
 export interface AgentSummary {
-  node?: string;
-  peer?: { node: string; agent: string; machine: string; online: boolean };
   /** Task agents are made from it by a conductor; the user gives it no tasks. */
   role?: boolean;
   /** Those of its queued, running and kept tasks whose sandbox is not on the daemon's computer. */
   remoteTasks?: string[];
   /** Its tasks that have ended but whose sandbox could not be removed yet; a remote one is billed. */
   kept?: string[];
-  execution?: Execution;
   id: string;
   name: string;
   description?: string;
@@ -514,7 +496,6 @@ export interface AgentSettingValues {
 
 /** Settings the panel shows but does not edit (they are changed in the agent file). */
 export interface FixedSettings {
-  execution?: Execution;
   /** The template the agent extends. */
   extends?: string;
   /** Set when the agent's own file takes its prompt from a file: the prompt is read-only. */
@@ -539,8 +520,6 @@ export interface FixedSettings {
 
 /** What can be given to agents now. */
 export interface Inventory {
-  /** Server names saved on the coordinator; targets and credentials never enter a cell. */
-  servers?: string[];
   skills: { id: string; name: string; description: string }[];
   /** `connected` is null when the VM could not be asked. */
   connectors: {
@@ -556,7 +535,6 @@ export interface Inventory {
   agents: string[];
   /** Ids of the roles; an agent of the same id hides the role. */
   roles?: string[];
-  peerAgents?: { id: string; name: string; machine: string; online: boolean }[];
   images: string[];
   /** Ids of the high-risk operations an agent can do without approval (`highRisk.disable`). */
   highRisk: string[];
@@ -767,7 +745,7 @@ export interface DaemonStatus {
   version?: string;
   /**
    * `release`: an installer-managed copy that `anchi update` replaces; `source`: a checkout
-   * (scripts/anchi, scripts/remote.sh). Optional for clients connected to an older daemon.
+   * (scripts/anchi). Optional for clients connected to an older daemon.
    */
   install?: 'release' | 'source';
   /** Sandboxes of deleted tasks not removed yet; the daemon keeps trying. */
@@ -842,22 +820,6 @@ export interface WorkflowRun {
 
 /** Request methods: name → [params, result]. */
 export interface Methods {
-  /** Internal execution RPCs. Available on the owner socket, never exposed to a task cell. */
-  /** Owner-only peer enrollment; peer transport never exposes these methods. */
-  'peers.configure': [PeerNetworkConfig, PeerRecord];
-  'peers.identity': [Record<string, never>, PeerRecord];
-  'peers.directory': [Record<string, never>, PeerDirectory];
-  'peers.admit': [{ record: PeerRecord }, null];
-  'peers.remove': [{ node: string }, null];
-  'team.describe': [{ agent: string }, TeamDescription];
-  'team.run': [TeamRun, null];
-  'team.poll': [TeamKey & { afterSeq: number }, TeamSnapshot];
-  'team.reply': [TeamReply, null];
-  'team.cancel': [TeamKey & { turn: number }, null];
-  'team.approve': [TeamKey & { id: string; allow: boolean }, null];
-  /** Creates a reviewable, create-only proposal for a member on a saved execution node. */
-  'team.preview': [{ agentId: string; execution: Execution }, BuilderProposal];
-  'team.nodes': [Record<string, never>, { name: string; target: string }[]];
   'daemon.status': [Record<string, never>, DaemonStatus];
   'daemon.shutdown': [Record<string, never>, null];
   'agents.list': [Record<string, never>, AgentSummary[]];

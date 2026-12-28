@@ -49,17 +49,14 @@ const items = (state: ReturnType<typeof initialSettings>) =>
   settingsRows(data, state).filter((r) => r.kind !== 'header');
 
 describe('settings panel', () => {
-  it('edits delegates on this node and team wrappers, and keeps older daemons read-only', () => {
+  it('edits delegates, and keeps older daemons read-only', () => {
     const own = {
       ...data,
       current: { ...data.current, delegates: ['reviewer'] },
       inventory: { ...data.inventory, agents: ['dev', 'reviewer', 'pr-approve'] },
     };
-    for (const fixed of [
-      own.fixed,
-      { ...own.fixed, execution: { server: 'cloud', agent: 'coder' } },
-    ]) {
-      const config = { ...own, fixed };
+    {
+      const config = own;
       const state = initialSettings(config);
       const choices = settingsRows(config, state)
         .filter((r) => r.kind !== 'header')
@@ -72,16 +69,6 @@ describe('settings panel', () => {
     expect(settingsRows(data, initialSettings(data)).some((r) => r.kind === 'delegate')).toBe(
       false,
     );
-  });
-  it('shows the execution location without offering ineffective local access edits', () => {
-    const remote = {
-      ...data,
-      fixed: { ...data.fixed, execution: { server: 'cloud', agent: 'coder' } },
-    };
-    const rows = settingsRows(remote, initialSettings(remote));
-    expect(rows.every((r) => r.kind === 'header')).toBe(true);
-    expect(JSON.stringify(rows)).toContain('coder');
-    expect(JSON.stringify(rows)).toContain('cloud');
   });
   it('lists what exists, what is selected and what is missing', () => {
     const rows = settingsRows(data, initialSettings(data));

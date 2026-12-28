@@ -11,6 +11,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as setupModule from '../src/setup.ts';
 import { HostLogins } from '../src/host-logins.ts';
@@ -2737,6 +2738,43 @@ describe('agent settings', () => {
     ] as const) {
       await expect(client.call('agents.allowHost', { agentId, host })).rejects.toThrow(message);
     }
+  });
+
+  it('accepts --server local, which older desktop apps pass, and no other server', async () => {
+    await start();
+    const cli = (server: string) =>
+      promisify(execFile)(
+        process.execPath,
+        [
+          '--import',
+          'tsx',
+          join(import.meta.dirname, '../../tui/src/main.ts'),
+          '--server',
+          server,
+        ].concat('daemon', 'status'),
+        { env: { ...process.env, ANCHI_HOME: root, ANCHI_SERVER: 'ssh:elsewhere' }, timeout: 5000 },
+      );
+    expect((await cli('local')).stdout).toContain('"pid"');
+    await expect(cli('ssh:elsewhere')).rejects.toThrow(/daemon of this computer only/);
+  }, 15_000);
+
+  it('opens a database of a daemon that shared work with other machines', async () => {
+    mkdirSync(join(root, 'data'), { recursive: true });
+    new Store(homeLayout(root).dbFile).close();
+    const db = new DatabaseSync(homeLayout(root).dbFile);
+    db.exec(`ALTER TABLE tasks ADD COLUMN peer TEXT; ALTER TABLE tasks ADD COLUMN execution TEXT;
+      CREATE TABLE team_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO team_state VALUES ('outbound/t-00000000aa', '{"text":"their words"}');
+      INSERT INTO tasks (id, agent_id, trigger, title, status, created_at, peer) VALUES
+        ('t-00000000aa', '${'a'.repeat(32)}/dev/${'b'.repeat(16)}', 'user', 'x', 'running', ${Date.now()}, '{"kind":"mirror"}');`);
+    await start();
+    const [task] = await client!.call('tasks.list', {});
+    expect(task).toMatchObject({ id: 't-00000000aa', status: 'failed' });
+    expect(task).not.toHaveProperty('peer');
+    await expect(client!.call('tasks.send', { taskId: task!.id, text: 'on' })).rejects.toThrow();
+    expect(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'team_state'").all()).toEqual([]);
+    db.close();
+    await client!.call('tasks.delete', { taskId: task!.id });
   });
 
   // Eleven cold CLI processes need an integration-test budget on shared CI runners.

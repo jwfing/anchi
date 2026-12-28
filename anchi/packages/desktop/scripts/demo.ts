@@ -233,7 +233,6 @@ const answers: { [M in MethodName]?: (params: never) => Result<M> } = {
   'skills.list': () => skills,
   'usage.summary': () => [],
   'usage.quota': () => [],
-  'team.nodes': () => [],
   // Only custom runs open these views.
   'tasks.audit': (p: { taskId: string }) => ({
     taskId: p.taskId,

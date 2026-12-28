@@ -153,8 +153,8 @@ it('warns about what is not connected or not supported here', () => {
   const patch = { access: { aws: 'read', gmail: 'ask' }, runtimes: ['hermes'] };
   expect(updateRoleFile(layout(), 'dev', patch, { inventory }).warnings).toEqual([
     'aws is not connected yet',
-    'gmail works on a remote server only: tasks fail here',
-    'runtime hermes works on a remote server only: tasks fail here',
+    'gmail does not work in task sandboxes: tasks fail here',
+    'runtime hermes does not work in task sandboxes: tasks fail here',
   ]);
   // What the role had already is not said again.
   write('roles/dev.yaml', 'access: { aws: read }\n');

@@ -61,24 +61,6 @@ import { vaultLocked } from '../src/renderer/vault.tsx';
 const ev = (seq: number, event: StoredEvent['event']): StoredEvent => ({ seq, ts: seq, event });
 
 describe('bridge', () => {
-  it('requires a system confirmation before a proposal selects a remote execution profile', async () => {
-    const calls: string[] = [];
-    const read = async (method: string) => {
-      calls.push(method);
-      return {
-        agentId: 'developer',
-        agentYaml: 'runtime: codex\nexecution: {server: cloud, agent: coder}\n',
-      };
-    };
-    await expect(
-      guardedCall('builder.apply', { proposalId: 'p-1' }, read, async (q) => {
-        expect(q.message).toContain('cloud');
-        expect(q.detail).toContain('@coder');
-        return false;
-      }),
-    ).rejects.toThrow('cancelled');
-    expect(calls).toEqual(['builder.proposal']);
-  });
   it('allows the explicit deletion and reset flows while blocking single setup steps and shutdown', () => {
     expect(checkCall('tasks.create', { agentId: 'dev', text: 'x' }).method).toBe('tasks.create');
     expect(checkCall('approvals.decide', { id: 'a', allow: false }).method).toBe(

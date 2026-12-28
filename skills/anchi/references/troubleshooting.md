@@ -15,7 +15,7 @@ Start with `anchi setup status` (a summary; `--json` for every field) and `anchi
 | `TOO_MANY_CELLS` | The task waited 10 minutes in line for a cell (`maxCells` working, default 4) | Retry when tasks finish (`anchi retry <task>`); idle cells close after 10 minutes. The user may raise `maxCells` in `settings.yaml` after giving the VM more memory |
 | `EGRESS_UNAVAILABLE` | The VM's proxy is down | `anchi setup install` |
 | `AGENT_HOME_LINK:<path>` | A link, file or directory sits where Anchi writes `<path>` in the agent's home (`.codex/auth.json`, `.codex/config.toml`); the cell is refused rather than written through it | On the server, `sudo rm -rf /var/lib/anchi/agents/<agent>/home/<path>` (a link is removed, not followed), or delete the agent, which purges its home |
-| `DISK_FULL` | The guest disk holding `/var/lib/anchi` has under 512 MB free | Free space there (`sudo du -sh /var/lib/anchi/*` in the guest: agents' homes, image layers). A remote server can keep that data on a larger disk: `scripts/remote.sh <server> --data-dir <path>` (`/data/anchi` on instabox by default). A Lima VM is recreated with a larger disk |
+| `DISK_FULL` | The guest disk holding `/var/lib/anchi` has under 512 MB free | Free space there (`sudo du -sh /var/lib/anchi/*` in the guest: agents' homes, image layers). A Linux server can keep that data on a larger disk with `guest/anchi_data_dir.py` (`docs/REMOTE_SERVER.md`) |
 | Vault locked | The VM restarted | `anchi setup vault unlock` |
 | VM `stopped` or `missing` | | `anchi setup vm` (then unlock), or `anchi setup install` |
 | An agent file error in `anchi agents` | Unknown field, bad id or value | Fix the YAML; the message names the field |

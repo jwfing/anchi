@@ -126,8 +126,8 @@ const unitWord = (s: string) =>
   `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%')}"`;
 
 /**
- * A systemd user unit equivalent to the launchd agent: started at login, restarted on failure. On a
- * remote server (`guest` = `local`, scripts/server-install.sh) the daemon drives the guest it runs in.
+ * A systemd user unit equivalent to the launchd agent: started at login, restarted on failure. With
+ * `guest` = `local` the daemon drives the Linux machine it runs on.
  */
 export function systemdUnit(
   layout: HomeLayout,
