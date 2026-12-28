@@ -61,6 +61,7 @@ export const DESKTOP_METHODS: ReadonlySet<MethodName> = new Set<MethodName>([
   'setup.importHermes',
   'setup.prepare',
   'host.status',
+  'sandboxes.status',
   'host.enable',
   'host.disable',
   'connectors.set',
@@ -382,6 +383,14 @@ export async function confirmation(
         button: 'Unlock',
       };
     }
+    if (s?.placement === 'host')
+      return {
+        message: 'Start Anchi’s services on this computer?',
+        detail:
+          'This starts the services that guard your agents’ network access and unlocks the vault with its key (~/.config/anchi/vault.key), which is made now if there is none.\n\n' +
+          'The vault key is the only way to read the credentials you store. Back it up once it exists.',
+        button: 'Start',
+      };
     return {
       message: 'Prepare the Anchi environment?',
       detail:
@@ -394,7 +403,7 @@ export async function confirmation(
     const { agentId, host } = call.params as { agentId: string; host: string };
     return {
       message: `Let @${agentId} reach ${host.trim().toLowerCase()}?`,
-      detail: `The host is added to the websites @${agentId} may reach. Its tasks can then send it anything they hold, including the contents of shared folders. Only add a host you trust.`,
+      detail: `The host is added to the websites @${agentId} may reach. Its tasks can then send it anything they hold. Only add a host you trust.`,
       button: 'Allow this host',
     };
   }

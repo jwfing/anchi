@@ -20,7 +20,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CellSession } from '../src/cell.ts';
-import { collect, feed, Guest, type GuestTransport } from '../src/guest.ts';
+import { collect, feed, Guest, GuestError, type GuestTransport } from '../src/guest.ts';
 import { Readable } from 'node:stream';
 import { hostExec, hostPaths } from '../src/host-placement.ts';
 import {
@@ -739,6 +739,31 @@ it('runs a task in the place chosen for it, if the settings name that place', ()
     JSON.stringify({ 'far-1': { task: 'far', backend: 'instabox', unsaved: false } }),
   );
   expect(local.remote('far', 'dev')).toBe(true);
+});
+
+it('says for each place whether it can make sandboxes now, and what to do if not', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'places-'));
+  const cells = new SandboxCells({
+    paths: { root, state: root } as never,
+    settings: { default: 'sbx', agents: { dev: 'instabox', lead: 'sbx' } },
+    registrar: {} as never,
+    backends: {
+      sbx: { check: async () => {} } as never,
+      instabox: {
+        check: () => Promise.reject(new GuestError('INSTABOX_UNAVAILABLE', 'not signed in')),
+      } as never,
+    },
+  });
+  expect(await cells.status()).toEqual([
+    { place: 'local', backend: 'sbx', default: true, agents: ['lead'] },
+    {
+      place: 'remote',
+      backend: 'instabox',
+      default: false,
+      agents: ['dev'],
+      problem: 'install the instabox CLI and sign in: `instabox login`',
+    },
+  ]);
 });
 
 it('pins every tool, and keeps no archive with another checksum', async () => {

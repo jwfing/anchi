@@ -53,7 +53,8 @@ export function welcomeStep(
   )
     return 'environment';
   if (!setup.vaultUnlocked) return 'vault';
-  const userAgents = agents.filter((a) => a.id !== 'builder');
+  // A role with tasks is listed too, but takes none from the user.
+  const userAgents = agents.filter((a) => a.id !== 'builder' && !a.role);
   if (
     userAgents.length
       ? !userAgents.some((a) => runtimeReady(setup, a.runtime))

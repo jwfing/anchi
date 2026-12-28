@@ -2,6 +2,14 @@ import type { SetupStatus } from '@anchi/protocol';
 import { useCallback } from 'react';
 import { useApp } from './App.tsx';
 
+/** The daemon runs on the user's own computer: its tasks run in sandboxes, not in cells. */
+export const onHost = (s: Pick<SetupStatus, 'placement'> | undefined): boolean =>
+  s?.placement === 'host';
+
+/** What holds the vault and guards the network there: services here, a room on a server. */
+export const roomName = (s: SetupStatus | undefined): string =>
+  onHost(s) ? 'Anchi’s services' : 'The secure room';
+
 /** Says when the vault on a running, installed guest is locked (it is after a restart). */
 export function vaultLocked(s: SetupStatus): boolean {
   return (

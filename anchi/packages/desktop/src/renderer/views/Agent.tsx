@@ -9,6 +9,7 @@ import { Markdown } from '../markdown.tsx';
 import { agentTasks } from '../model.ts';
 import { doing, transcript } from '../transcript.ts';
 import { accountName, Avatar, Composer, Icon, Linked, StatusPill } from '../ui.tsx';
+import { onHost, roomName } from '../vault.tsx';
 import { AgentSettingsView } from './AgentSettings.tsx';
 import { ApprovalCard } from './Approvals.tsx';
 import { TranscriptItem } from './TaskPanel.tsx';
@@ -68,8 +69,9 @@ export function historyTasks(
 export function reachChips(agent: AgentSummary): { text: string; tone: 'off' | 'ok' }[] {
   const chips: { text: string; tone: 'off' | 'ok' }[] = [];
   if (agent.runtime) chips.push({ text: accountName(agent.runtime), tone: 'off' });
+  if (agent.role) chips.push({ text: 'Role', tone: 'off' });
   for (const id of agent.connectors) chips.push({ text: connectorName(id), tone: 'ok' });
-  chips.push({ text: 'No access to your files', tone: 'off' });
+  if (!agent.role) chips.push({ text: 'No access to your files', tone: 'off' });
   return chips;
 }
 
@@ -143,7 +145,8 @@ export function AgentView({ agentId, taskId }: { agentId: string; taskId?: strin
             </button>
           )}
           <div className="segmented" role="tablist" aria-label="Agent view">
-            {TABS.map((t) => (
+            {/* A role is no agent with settings of its own: only its task agents have a chat. */}
+            {(agent.role ? [] : TABS).map((t) => (
               <button
                 type="button"
                 role="tab"
@@ -166,7 +169,7 @@ export function AgentView({ agentId, taskId }: { agentId: string; taskId?: strin
           </div>
         )}
 
-        {tab !== 'chat' ? (
+        {tab !== 'chat' && !agent.role ? (
           agent.peer ? (
             <div className="pad">
               AI account, connections, skills and teammates belong to{' '}
@@ -193,16 +196,22 @@ export function AgentView({ agentId, taskId }: { agentId: string; taskId?: strin
                 <div className="thread-empty">
                   <Avatar id={agent.peer?.agent ?? agent.id} size={48} />
                   <span className="strong">
-                    {tasks.length ? `A new task for ${name}` : `Give ${name} a first task`}
+                    {agent.role
+                      ? `${name} is a role`
+                      : tasks.length
+                        ? `A new task for ${name}`
+                        : `Give ${name} a first task`}
                   </span>
                   <span className="small muted">
-                    A new task starts fresh: it remembers nothing from earlier tasks.
+                    {agent.role
+                      ? 'Conductors make task agents from it for one piece of work. Give the work to a conductor.'
+                      : 'A new task starts fresh: it remembers nothing from earlier tasks.'}
                     {agent.description ? ` ${sanitizeLine(agent.description)}` : ''}
                   </span>
                 </div>
               )}
             </div>
-            <div className="thread-composer">
+            <div className="thread-composer" hidden={agent.role && !task}>
               <Composer
                 label={mode === 'continue' ? `Reply to ${name}` : `New task for ${name}`}
                 placeholder={
@@ -238,9 +247,11 @@ export function AgentView({ agentId, taskId }: { agentId: string; taskId?: strin
                     <span className="chip chip-ok">
                       {mode === 'continue' ? 'Continuing this task' : 'This task is working'}
                     </span>
-                    <button type="button" className="link small" onClick={() => setFresh(true)}>
-                      Start a new task
-                    </button>
+                    {!agent.role && (
+                      <button type="button" className="link small" onClick={() => setFresh(true)}>
+                        Start a new task
+                      </button>
+                    )}
                   </>
                 )}
                 <span className="grow" />
@@ -248,7 +259,7 @@ export function AgentView({ agentId, taskId }: { agentId: string; taskId?: strin
                   <Icon name="lock" size={12} />
                   {agent.peer
                     ? `Runs on ${sanitizeLine(agent.peer.machine)}`
-                    : 'Runs in a sealed cell. Your passwords and tokens never enter it.'}
+                    : `Runs in ${onHost(model.setup) ? 'its own sandbox' : 'a sealed cell'}. Your passwords and tokens never enter it.`}
                 </span>
               </div>
             </div>
@@ -384,7 +395,8 @@ function Thread({ task, onRecord }: { task: TaskRow; onRecord: () => void }) {
 
 /** Retry in the same session, start over with the original request, or cancel what runs. */
 function TaskActions({ task, compact }: { task: TaskRow; compact?: boolean }) {
-  const { act, call } = useApp();
+  const { act, call, model } = useApp();
+  const role = !!model.agents.find((a) => a.id === task.agentId)?.role;
   const active = task.status === 'running' || task.status === 'queued';
   const again = task.status === 'failed' || task.status === 'cancelled';
   const size = compact ? 'btn btn-small' : 'btn';
@@ -405,16 +417,22 @@ function TaskActions({ task, compact }: { task: TaskRow; compact?: boolean }) {
           >
             <Icon name="retry" size={14} /> Retry
           </button>
-          <button
-            type="button"
-            className={size}
-            title="Creates a new task with the original request; nothing carries over"
-            onClick={() =>
-              void act(() => call('tasks.retry', { taskId: task.id, fresh: true }), 'started over')
-            }
-          >
-            Start over
-          </button>
+          {/* Only the conductor that made a task agent can make another one. */}
+          {!role && (
+            <button
+              type="button"
+              className={size}
+              title="Creates a new task with the original request; nothing carries over"
+              onClick={() =>
+                void act(
+                  () => call('tasks.retry', { taskId: task.id, fresh: true }),
+                  'started over',
+                )
+              }
+            >
+              Start over
+            </button>
+          )}
         </>
       )}
       {active && (
@@ -630,7 +648,8 @@ export function auditHosts(audit: TaskAudit): { host: string; note: string; refu
  * the agent cannot edit this record.
  */
 function TaskRecord({ task, onClose }: { task: TaskRow; onClose: () => void }) {
-  const { call } = useApp();
+  const { call, model } = useApp();
+  const host = onHost(model.setup);
   const [audit, setAudit] = useState<TaskAudit>();
   const [error, setError] = useState('');
   const load = () => {
@@ -656,7 +675,8 @@ function TaskRecord({ task, onClose }: { task: TaskRow; onClose: () => void }) {
         </button>
       </div>
       <p className="small muted">
-        Recorded by Anchi outside the sealed cell, so the agent cannot edit it.
+        Recorded by Anchi outside {host ? 'the sandbox' : 'the sealed cell'}, so the agent cannot
+        edit it.
       </p>
       {error && <div className="banner banner-error">{error}</div>}
       {!audit && !error && <p className="small muted">Loading…</p>}
@@ -664,7 +684,7 @@ function TaskRecord({ task, onClose }: { task: TaskRow; onClose: () => void }) {
         <div className="record-body scroll">
           {audit.savedOnly && (
             <div className="banner banner-warn">
-              The secure room could not be read: this is what Anchi saved earlier.
+              {roomName(model.setup)} could not be read: this is what Anchi saved earlier.
             </div>
           )}
           <RecordSection title="Accounts used">
@@ -721,11 +741,15 @@ function TaskRecord({ task, onClose }: { task: TaskRow; onClose: () => void }) {
               text="Credential scan before closing"
               note={audit.scan ? sanitizeLine(audit.scan) : 'not run yet'}
             />
-            <RecordRow icon="lock" text="Sealed cells used" note={String(audit.cells)} />
+            <RecordRow
+              icon="lock"
+              text={host ? 'Sandboxes used' : 'Sealed cells used'}
+              note={String(audit.cells)}
+            />
             {Object.keys(audit.credentialsSent).length > 0 && (
               <RecordRow
                 icon="key"
-                text="Credentials the cell sent itself"
+                text={`Credentials the ${host ? 'agent' : 'cell'} sent itself`}
                 note={Object.entries(audit.credentialsSent)
                   .map(([k, n]) => `${sanitizeLine(k)}: ${n}`)
                   .join(' · ')}

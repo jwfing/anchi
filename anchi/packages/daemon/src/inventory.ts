@@ -15,7 +15,7 @@ export interface References {
 
 /** What references are checked against. Runtimes are optional: without them, none is checked. */
 export type ReferenceInventory = Pick<Inventory, 'skills' | 'connectors' | 'agents'> &
-  Partial<Pick<Inventory, 'runtimes' | 'servers'>>;
+  Partial<Pick<Inventory, 'runtimes' | 'servers' | 'roles'>>;
 
 /**
  * Problems with what an agent refers to: missing skills and agents block it; a
@@ -45,9 +45,11 @@ export function checkReferences(
   for (const d of agent.delegates ?? []) {
     if (d !== agent.id && !agents.has(d)) errors.push(`delegate "${d}" is not an agent`);
   }
-  const connected = new Map(inv.connectors.map((c) => [c.id, c.connected]));
-  for (const c of agent.connectors) {
-    if (connected.get(c) === false) warnings.push(`${c} is not connected yet`);
+  const known = new Map(inv.connectors.map((c) => [c.id, c]));
+  for (const id of agent.connectors) {
+    const c = known.get(id);
+    if (c?.unsupported) warnings.push(`${id} works on a remote server only: its tasks fail here`);
+    else if (c?.connected === false) warnings.push(`${id} is not connected yet`);
   }
   // A named Google account must be signed in before the agent's cells can use it.
   for (const [service, name] of Object.entries(agent.accounts ?? {})) {
@@ -57,7 +59,10 @@ export function checkReferences(
     }
   }
   const runtime = inv.runtimes?.find((r) => r.id === agent.runtime);
-  if (runtime?.connected === false) warnings.push(`runtime ${runtime.id} is not connected yet`);
+  if (runtime?.unsupported)
+    warnings.push(`runtime ${runtime.id} works on a remote server only: its tasks fail here`);
+  else if (runtime?.connected === false)
+    warnings.push(`runtime ${runtime.id} is not connected yet`);
   return { errors, warnings };
 }
 
@@ -120,6 +125,7 @@ export function builderInventoryText(
     );
   }
   const connectors = inv.connectors
+    .filter((c) => !c.unsupported)
     .map(
       (c) =>
         `${c.id} (${c.connected === null ? 'unknown' : c.connected ? 'connected' : 'not connected'}${
@@ -128,11 +134,15 @@ export function builderInventoryText(
     )
     .join(', ');
   const runtimes = inv.runtimes
+    .filter((r) => !r.unsupported)
     .map(
       (r) =>
         `${r.id} (${r.connected === null ? 'unknown' : r.connected ? 'connected' : 'not connected'})`,
     )
     .join(', ');
+  const unsupported = [...inv.connectors, ...inv.runtimes]
+    .filter((x) => x.unsupported)
+    .map((x) => x.id);
   const skills = inv.skills.length
     ? inv.skills
         .slice(0, 100)
@@ -146,6 +156,11 @@ export function builderInventoryText(
     `Skills (use their ids in skills: [...]):\n${skills}`,
     `Runtimes (runtime: ...): ${runtimes}`,
     `Connectors: ${connectors}`,
+    ...(unsupported.length
+      ? [
+          `Do not propose these, they need a remote server and fail here: ${unsupported.join(', ')}, custom images and poll triggers`,
+        ]
+      : []),
     `Agents (delegates, or patch them with anchi-agent-patch):\n${agents}`,
     `Saved execution nodes (execution.server): ${(inv.servers ?? []).join(', ') || 'none'}`,
     `Images: codex (built in)${inv.images.length ? `, ${inv.images.join(', ')}` : ''}`,

@@ -32,13 +32,18 @@ import { agentActivity, EMPTY_MODEL, reduce } from '../src/renderer/model.ts';
 import { toolSummary, transcript } from '../src/renderer/transcript.ts';
 import {
   auditHosts,
+  AgentView,
   composerMode,
   historyTasks,
   reachChips,
   shownTask,
 } from '../src/renderer/views/Agent.tsx';
 import { plainWords } from '../src/renderer/access.ts';
-import { DelegationChoices, settingsPatch } from '../src/renderer/views/AgentSettings.tsx';
+import {
+  DelegationChoices,
+  Schedules,
+  settingsPatch,
+} from '../src/renderer/views/AgentSettings.tsx';
 import { ApprovalCard } from '../src/renderer/views/Approvals.tsx';
 import { TEMPLATES } from '../src/renderer/views/Builder.tsx';
 import {
@@ -48,9 +53,15 @@ import {
   disconnectable,
   SecretForm,
   Services,
+  SandboxPlaces,
   ServerCard,
 } from '../src/renderer/views/Settings.tsx';
-import { onboarded, setOnboarded, stageFor } from '../src/renderer/views/Welcome.tsx';
+import {
+  onboarded,
+  sandboxesReady,
+  setOnboarded,
+  stageFor,
+} from '../src/renderer/views/Welcome.tsx';
 import { vaultLocked } from '../src/renderer/vault.tsx';
 
 const ev = (seq: number, event: StoredEvent['event']): StoredEvent => ({ seq, ts: seq, event });
@@ -199,7 +210,7 @@ describe('bridge', () => {
         read,
         async (q) => {
           expect(q.message).toBe('Let @dev reach registry.npmjs.org?');
-          expect(q.detail).toContain('including the contents of shared folders');
+          expect(q.detail).toContain('send it anything they hold');
           return false;
         },
       ),
@@ -660,6 +671,39 @@ describe('agent conversation', () => {
     ]);
   });
 
+  it('shows a role as what conductors make task agents from, not as an agent', () => {
+    const role = { runtime: 'codex', connectors: [], role: true } as unknown as AgentSummary;
+    expect(reachChips(role).map((c) => c.text)).toEqual(['ChatGPT', 'Role']);
+    const view = (tasks: TaskRow[], agent = {}) =>
+      renderToStaticMarkup(
+        <Ctx.Provider
+          value={
+            {
+              model: {
+                ...EMPTY_MODEL,
+                agents: [{ ...role, id: 'dev', name: 'dev', maxTasks: 3, file: '', ...agent }],
+                tasks: Object.fromEntries(tasks.map((t) => [t.id, t])),
+              },
+              server: { name: 'local', label: 'local', status: 'connected' },
+              loadEvents: () => undefined,
+            } as unknown as AppContext
+          }
+        >
+          <AgentView agentId="dev" />
+        </Ctx.Provider>,
+      );
+    const empty = view([]);
+    expect(empty).toContain('@dev is a role');
+    expect(empty).toMatch(/class="thread-composer" hidden/);
+    const failed = view([task({ status: 'failed' })]);
+    for (const out of [empty, failed]) expect(out).not.toMatch(/>Access<|>Advanced<|new task</);
+    expect(failed).toContain('> Retry<');
+    expect(failed).not.toContain('Start over');
+    const agent = view([task({ status: 'failed' })], { role: undefined });
+    for (const text of ['>Access<', '>Advanced<', 'Start a new task', 'Start over'])
+      expect(agent).toContain(text);
+  });
+
   it('counts what each host was asked and what was refused in the task record', () => {
     const audit = {
       hosts: [
@@ -691,14 +735,13 @@ describe('new agent templates', () => {
       for (const id of named) expect(known, `${t.id}: ${id}`).toContain(id);
       // A template never asks for access without the user's approval of what it writes.
       if (named.length) expect(t.request, t.id).toMatch(/ask me|my approval/);
+      // What only a remote server has is not offered on this computer.
+      const here: string[] = [...CONNECTOR_IDS, 'slack'];
+      expect(!!t.server, t.id).toBe(named.some((id) => !here.includes(id)));
+      // An agent named like a role would hide the role from every conductor.
+      expect(['dev', 'reviewer', 'sysop'], t.id).not.toContain(t.id);
     }
-    expect(TEMPLATES.map((t) => t.id)).toEqual([
-      'reviewer',
-      'developer',
-      'inbox',
-      'researcher',
-      'social',
-    ]);
+    expect(TEMPLATES.map((t) => t.id)).toEqual(['researcher', 'inbox', 'social']);
   });
 });
 
@@ -715,7 +758,7 @@ describe('access in plain words', () => {
       'Cannot read any file on this computer',
       'Cannot use any of your connected accounts',
       'Cannot hand work to another agent',
-      'Never sees a password or token: Anchi adds them outside its cell',
+      'Never sees a password or token: Anchi adds them outside its reach',
     ]);
   });
 
@@ -747,7 +790,7 @@ describe('access in plain words', () => {
     expect(text(lines, false)).toEqual([
       'Cannot read any file on this computer',
       'Cannot use an account that is not switched on here',
-      'Never sees a password or token: Anchi adds them outside its cell',
+      'Never sees a password or token: Anchi adds them outside its reach',
     ]);
   });
 
@@ -866,6 +909,66 @@ describe('settings', () => {
       ['Connect'],
       ['Disconnect'],
     ]);
+  });
+
+  it('offers on this computer only what its sandboxes can use, and keeps what is connected', () => {
+    const service = (id: string, connected = false) => ({
+      id,
+      connected,
+      mode: 'auto',
+      accounts: [],
+    });
+    const status = {
+      placement: 'host',
+      codex: { connected: true },
+      claude: { connected: true },
+      hermes: { connected: false },
+      services: [service('gmail'), service('notion', true), service('slack')],
+      googleClient: true,
+    } as unknown as SetupStatus;
+    const out = html(<Services status={status} onChange={() => undefined} />);
+    expect(out.match(/class="connector-group"/g)).toHaveLength(2);
+    expect(out).toContain('Gmail: for agents on a remote server only.');
+    expect(out).not.toContain('>Sign in<');
+    const accounts = (s: SetupStatus) =>
+      html(<Runtimes status={s} server="local" onChange={() => undefined} />);
+    expect(accounts(status)).not.toContain('Hermes');
+    expect(
+      accounts({ ...status, hermes: { connected: true } } as unknown as SetupStatus),
+    ).toContain('Hermes');
+    expect(accounts({ ...status, placement: 'local' })).toContain('Hermes');
+  });
+
+  it('says where tasks run, what is missing there, and how to turn sandboxes on', () => {
+    const places = [
+      { place: 'local' as const, backend: 'sbx' as const, default: true, agents: [] },
+      {
+        place: 'remote' as const,
+        backend: 'instabox' as const,
+        default: false,
+        agents: ['dev'],
+        problem: 'sign in: `instabox login`',
+      },
+    ];
+    const out = html(<SandboxPlaces places={places} />);
+    expect(out).toContain('>Ready<');
+    expect(out).toContain('>Not ready<');
+    expect(out).toContain('sign in: `instabox login`');
+    expect(out).toContain('@dev');
+    expect(html(<SandboxPlaces places={[]} />)).toContain('sandboxes: sbx');
+    expect(sandboxesReady(places)).toBe(true);
+    expect(sandboxesReady([{ ...places[0]!, problem: 'x' }, places[1]!])).toBe(false);
+    expect(sandboxesReady([])).toBe(false);
+  });
+
+  it('offers checks for new items only where they run', () => {
+    const poll = { poll: { type: 'github-issues' as const, query: '' }, text: '', every: 5 };
+    const out = (polls: boolean, value = [poll]) =>
+      html(<Schedules value={value as never} polls={polls} onChange={() => undefined} />);
+    expect(out(true, [])).toContain('Add a check for new items');
+    expect(out(false, [])).not.toContain('Add a check for new items');
+    expect(out(false)).toContain('This one does nothing here');
+    expect(out(true)).not.toContain('This one does nothing here');
   });
 
   it('disconnects each connected or pending Google account by name, else the service', () => {

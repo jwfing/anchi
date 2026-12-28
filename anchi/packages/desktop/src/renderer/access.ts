@@ -74,7 +74,7 @@ export function plainWords(
   if (!delegates.length) lines.push({ can: false, text: 'Cannot hand work to another agent' });
   lines.push({
     can: false,
-    text: 'Never sees a password or token: Anchi adds them outside its cell',
+    text: 'Never sees a password or token: Anchi adds them outside its reach',
   });
   if (fixed.sandbox !== 'cell') {
     lines.push({

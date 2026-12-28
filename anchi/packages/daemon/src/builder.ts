@@ -264,6 +264,10 @@ export function makeProposal(
       }
       if (refs) {
         const found = checkReferences(resolved.data, refs.inventory);
+        if (refs.inventory.roles?.includes(id) && !existsSync(agentFile(layout, id)))
+          warnings.push(
+            `"${id}" is also a role: conductors could no longer make task agents from it. Choose another id`,
+          );
         errors.push(...found.errors);
         warnings.push(...found.warnings);
       }

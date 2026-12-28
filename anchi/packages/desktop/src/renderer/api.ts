@@ -40,7 +40,7 @@ export function message(err: unknown): string {
   );
   // The daemon passes on what the guest tool printed, which tells the reader to run a command.
   if (text.startsWith('GUEST_UNAVAILABLE')) {
-    return 'The secure room is not running, so this cannot be read or changed now. Start it from Needs you.';
+    return 'Anchi’s services are not running there, so this cannot be read or changed now. Start them from Needs you.';
   }
   if (text.includes('PEER_NETWORK_NOT_CONFIGURED')) {
     return 'This machine has no team address yet. Save one under Settings → Machines → Link machines into a team.';

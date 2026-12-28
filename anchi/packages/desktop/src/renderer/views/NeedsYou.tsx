@@ -6,14 +6,14 @@ import { useApp } from '../App.tsx';
 import { machineCall, message } from '../api.ts';
 import type { Fleet } from '../model.ts';
 import { Icon, type IconName } from '../ui.tsx';
-import { roomDown, vaultLocked, vaultUnlocked } from '../vault.tsx';
+import { onHost, roomDown, vaultLocked, vaultUnlocked } from '../vault.tsx';
 import { ApprovalCard } from './Approvals.tsx';
 
 /** Something other than a held write that waits for the user, on a machine or in the app. */
 export type Notice =
   | { kind: 'vault'; server: ServerState }
   /** The VM is stopped, or its parts were installed by another version of Anchi. */
-  | { kind: 'room'; server: ServerState; outdated: boolean }
+  | { kind: 'room'; server: ServerState; outdated: boolean; host?: true }
   | { kind: 'connection'; server: ServerState }
   | { kind: 'upgrade'; server: ServerState; version: string }
   | { kind: 'update'; update: ReleaseUpdate };
@@ -45,7 +45,13 @@ export function attention(
     } else if (server.status === 'connected' && setup) {
       // A machine never set up belongs to Getting started, not here.
       const down = roomDown(setup);
-      if (down) notices.push({ kind: 'room', server, outdated: down === 'outdated' });
+      if (down)
+        notices.push({
+          kind: 'room',
+          server,
+          outdated: down === 'outdated',
+          ...(onHost(setup) ? { host: true } : {}),
+        });
       else if (vaultLocked(setup)) notices.push({ kind: 'vault', server });
     }
     if (server.newer && server.install === 'release' && !server.upgrading) {
@@ -158,16 +164,18 @@ function NoticeCard({ notice: n, onPostpone }: { notice: Notice; onPostpone: () 
     case 'room': {
       const room = n.kind === 'room';
       icon = 'lock';
+      const host = n.kind === 'room' && !!n.host;
+      const outdated = n.kind === 'room' && n.outdated;
       title = !room
         ? `The vault on ${where(n.server)} is locked`
-        : n.outdated
-          ? `The secure room on ${where(n.server)} needs an update`
-          : `The secure room on ${where(n.server)} is stopped`;
+        : `${host ? 'Anchi’s services' : 'The secure room'} on ${where(n.server)} ${
+            outdated ? (host ? 'need' : 'needs') + ' an update' : `${host ? 'are' : 'is'} stopped`
+          }`;
       detail = !room
         ? 'Agents there cannot use your accounts until it is unlocked. Nothing was lost: a restart locks it.'
-        : n.outdated
+        : outdated
           ? 'It was set up by another version of Anchi. Updating keeps agents, history and accounts.'
-          : 'It stops when the machine restarts. Agents cannot start a task until it runs again.';
+          : `Agents cannot start a task until ${host ? 'they run' : 'it runs'} again.`;
       // Starting, updating and unlocking are one operation, confirmed in a system dialog.
       const prepare = async () => {
         setBusy(true);
@@ -180,12 +188,12 @@ function NoticeCard({ notice: n, onPostpone }: { notice: Notice; onPostpone: () 
               confirm: true,
             });
           },
-          room ? 'Secure room ready' : 'Vault unlocked',
+          !room ? 'Vault unlocked' : host ? 'Services running' : 'Secure room ready',
         );
         setBusy(false);
         if (done) vaultUnlocked();
       };
-      const verb = !room ? 'Unlock' : n.outdated ? 'Update' : 'Start';
+      const verb = !room ? 'Unlock' : outdated ? 'Update' : 'Start';
       actions = (
         <button type="button" className="btn" disabled={busy} onClick={() => void prepare()}>
           {busy ? 'Working…' : verb}

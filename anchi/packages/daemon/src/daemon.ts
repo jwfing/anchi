@@ -31,6 +31,7 @@ import {
   type Runtime,
   runtimeSchema,
   HOST_SERVICE_CONNECTORS,
+  listRoleIds,
 } from '@anchi/core';
 import {
   type AgentDeletion,
@@ -1011,6 +1012,7 @@ export class Daemon {
         .filter((a) => !a.role)
         .map((a) => a.id)
         .filter((id) => id !== BUILDER_ID),
+      roles: listRoleIds(this.opts.layout),
       peerAgents: this.peers
         .directory()
         .nodes.filter((n) => n.node !== this.peers.node)
@@ -1030,6 +1032,11 @@ export class Daemon {
       inventory.connectors = quick.connectors;
       inventory.runtimes = quick.runtimes;
     }
+    if (this.vm.placement === 'host') {
+      const known: readonly string[] = [...PROXY_CONNECTORS, ...HOST_SERVICE_CONNECTORS];
+      for (const c of inventory.connectors) if (!known.includes(c.id)) c.unsupported = true;
+      for (const r of inventory.runtimes) if (r.id === 'hermes') r.unsupported = true;
+    }
     this.lastInventory = inventory;
     return inventory;
   }
@@ -1037,7 +1044,7 @@ export class Daemon {
   /** The inventory without asking the guest: connector states from the last full one. */
   private quickInventory(): Pick<
     Inventory,
-    'skills' | 'connectors' | 'runtimes' | 'agents' | 'servers' | 'peerAgents'
+    'skills' | 'connectors' | 'runtimes' | 'agents' | 'roles' | 'servers' | 'peerAgents'
   > {
     return {
       servers: listServers(this.opts.layout.root)
@@ -1050,6 +1057,7 @@ export class Daemon {
         .filter((a) => !a.role)
         .map((a) => a.id)
         .filter((id) => id !== BUILDER_ID),
+      roles: listRoleIds(this.opts.layout),
       peerAgents: this.peers
         .directory()
         .nodes.filter((n) => n.node !== this.peers.node)
@@ -1439,6 +1447,10 @@ export class Daemon {
     'host.status': async (params) => {
       z.strictObject({}).parse(params ?? {});
       return this.hostStatusNow();
+    },
+    'sandboxes.status': async (params) => {
+      z.strictObject({}).parse(params ?? {});
+      return (this.vm instanceof HostTransport && (await this.vm.sandboxes?.status())) || [];
     },
     'host.enable': async (params) => {
       z.strictObject({}).parse(params ?? {});

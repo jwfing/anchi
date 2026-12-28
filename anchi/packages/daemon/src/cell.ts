@@ -45,6 +45,10 @@ const START_HINTS: Record<string, string> = {
     "the guest disk that holds /var/lib/anchi has under 512 MB free; free space there (agents' homes under /var/lib/anchi/agents, image layers under /var/lib/anchi/layers), or give it more: a remote server can keep that data on a larger disk with scripts/remote.sh <server> --data-dir <path> (see docs/REMOTE_SERVER.md), and a Lima VM is recreated with a larger disk",
 };
 
+/** What the user can do about a guest error that stops a cell from starting. */
+export const startHint = (code: string): string | undefined =>
+  START_HINTS[code.split(':', 1)[0] ?? code];
+
 /** Anchi tool calls one turn may make; a limit on runaway loops, not a security control. */
 export const TURN_MAX_TOOL_CALLS = 200;
 
@@ -142,7 +146,7 @@ export class CellSession extends EventEmitter<{ exit: [string] }> {
     ) {
       const code = String((value as { error: unknown }).error);
       // Some codes carry a detail after a colon (`AGENT_HOME_LINK:<path>`).
-      const hint = START_HINTS[code.split(':', 1)[0] ?? code];
+      const hint = startHint(code);
       return this.fail(`cell start failed: ${code}${hint ? ` — ${hint}` : ''}`);
     }
     const parsed = cellMessageSchema.safeParse(value);

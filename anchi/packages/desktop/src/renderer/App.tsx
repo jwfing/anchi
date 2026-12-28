@@ -37,7 +37,7 @@ import { StartingView } from './views/Starting.tsx';
 import { onboarded, setOnboarded, WelcomeView } from './views/Welcome.tsx';
 import { welcomeStep } from '@anchi/core/welcome';
 import { UsageView } from './views/Usage.tsx';
-import { onVaultUnlocked, roomDown, vaultLocked } from './vault.tsx';
+import { onVaultUnlocked, roomDown, vaultLocked, onHost } from './vault.tsx';
 
 export const BUILDER = 'builder';
 
@@ -355,17 +355,20 @@ function Protection({
 }) {
   const connected = connections.filter((s) => s.status === 'connected');
   const only = connections.length === 1 ? connections[0] : undefined;
-  // A locked vault or a stopped secure room: agents there cannot work until it is seen to.
+  // A locked vault, a stopped secure room or stopped services: agents there cannot work until it is seen to.
   const locked = connected.filter((s) => {
     const setup = fleet[s.name]?.setup;
     return setup && (vaultLocked(setup) || roomDown(setup));
   });
-  const stopped = locked.some((s) => {
+  const down = locked.find((s) => {
     const setup = fleet[s.name]?.setup;
     return setup && roomDown(setup);
   });
+  const stopped = !!down;
   const agents = connected.reduce(
-    (n, s) => n + (fleet[s.name]?.agents ?? []).filter((a) => a.id !== BUILDER && !a.peer).length,
+    (n, s) =>
+      n +
+      (fleet[s.name]?.agents ?? []).filter((a) => a.id !== BUILDER && !a.peer && !a.role).length,
     0,
   );
   const place = only
@@ -379,7 +382,9 @@ function Protection({
     ? 'Protected'
     : locked.length
       ? stopped
-        ? 'Secure room stopped'
+        ? onHost(fleet[down.name]?.setup)
+          ? 'Services stopped'
+          : 'Secure room stopped'
         : 'Vault locked'
       : 'Not connected';
   const detail = locked.length
@@ -387,7 +392,7 @@ function Protection({
       ? 'Agents cannot start tasks'
       : 'Agents cannot use your accounts'
     : state === 'connected'
-      ? `${place} · ${agents} ${agents === 1 ? 'agent' : 'agents'} sealed`
+      ? `${place} · ${agents} ${agents === 1 ? 'agent' : 'agents'}`
       : `${place} · ${only ? only.status : 'none connected'}`;
   return (
     <button
@@ -765,7 +770,7 @@ function ScopedView({
         // Someone whose agents already finished work is not new: a stopped secure room or a
         // locked vault is theirs to fix from Needs you, not a reason to start the guide again.
         const used =
-          agents.some((a) => a.id !== BUILDER) &&
+          agents.some((a) => a.id !== BUILDER && !a.role) &&
           tasks.some((t) => t.agentId !== BUILDER && t.status === 'done');
         if (used || welcomeStep(status, agents, tasks) === 'done') setOnboarded(server.name);
         else setView({ kind: 'welcome' });
@@ -787,7 +792,7 @@ function ScopedView({
     setView: navigate,
     deleteAgent: setDeleting,
   };
-  const team = model.agents.filter((a) => a.id !== BUILDER);
+  const team = model.agents.filter((a) => a.id !== BUILDER && !a.role);
   return (
     <Ctx.Provider value={ctx}>
       <div className="machine-content">

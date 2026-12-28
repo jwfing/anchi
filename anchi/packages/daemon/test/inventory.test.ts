@@ -38,6 +38,32 @@ describe('inventory', () => {
     expect(builderInventoryText(inv, files, 'hello')).not.toContain('<agent-file');
   });
 
+  it('leaves out what this machine cannot run, and warns about an agent that has it', () => {
+    const inv = {
+      ...inventory,
+      connectors: [
+        { id: 'github', connected: true },
+        { id: 'gmail', connected: true, unsupported: true as const },
+      ],
+      runtimes: [
+        ...inventory.runtimes,
+        { id: 'hermes' as const, connected: true, unsupported: true as const },
+      ],
+    };
+    const text = builderInventoryText(inv);
+    expect(text).toContain('Connectors: github (connected)\n');
+    expect(text).toMatch(/Do not propose these.*: gmail, hermes, custom images and poll triggers/);
+    expect(builderInventoryText(inventory)).not.toContain('Do not propose');
+    const agent = { id: 'a', runtime: 'hermes', skills: [], connectors: ['github', 'gmail'] };
+    expect(checkReferences(agent, inv)).toEqual({
+      errors: [],
+      warnings: [
+        'gmail works on a remote server only: its tasks fail here',
+        'runtime hermes works on a remote server only: its tasks fail here',
+      ],
+    });
+  });
+
   it('warns about an unconnected runtime but does not block it', () => {
     const agent = { id: 'a', runtime: 'claude-code', skills: [], connectors: [] };
     expect(checkReferences(agent, inventory)).toEqual({
