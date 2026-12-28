@@ -165,6 +165,12 @@ describe('credential store', () => {
       session_token: 's'.repeat(20),
     });
     expect(store.egressCredential('aws').session_token).toBe('s'.repeat(20));
+    store.importAws({ ...good, expires_at: Date.now() + 60_000 });
+    expect(Object.keys(store.egressCredential('aws'))).not.toContain('expires_at');
+    expect(store.status().aws).toMatchObject({ connected: true, reauth_required: false });
+    store.importAws({ ...good, expires_at: Date.now() - 1 });
+    expect(() => store.egressCredential('aws')).toThrow('AWS_LOGIN_EXPIRED');
+    expect(store.status().aws).toMatchObject({ connected: true, reauth_required: true });
     vault.lock();
     expect(store.status().aws).toMatchObject({ connected: true, account: null });
   });

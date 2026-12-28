@@ -29,6 +29,8 @@ export class ApprovalWatcher extends EventEmitter<{
   resolved: [{ approval: Approval; decided: boolean }];
   /** A cell sent a credential of its own (not a placeholder) to a host. */
   credential: [CredentialAlert];
+  /** A task's request was refused: there is no working credential for the connector. */
+  unavailable: [{ task: string; connector: string; code: string }];
   /** A note for a task's transcript (a refused streamed push); its text names agent refs. */
   notice: [{ task: string; text: string }];
 }> {
@@ -195,6 +197,14 @@ export class ApprovalWatcher extends EventEmitter<{
         host: str(v.host, 200),
         path: str(v.path, 200),
       });
+    } else if (event.type === 'unavailable') {
+      const v = event as Record<string, unknown>;
+      if ([v.task, v.connector, v.code].every((x) => typeof x === 'string'))
+        this.emit('unavailable', {
+          task: (v.task as string).slice(0, 40),
+          connector: (v.connector as string).slice(0, 20),
+          code: (v.code as string).slice(0, 100),
+        });
     } else if (event.type === 'notice') {
       const v = event as Record<string, unknown>;
       if (typeof v.task === 'string' && typeof v.text === 'string') {

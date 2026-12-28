@@ -21,7 +21,9 @@ const jwt = (claims: object) =>
   `${Buffer.from('{"alg":"none"}').toString('base64url')}.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.${'s'.repeat(80)}`;
 const codexToken = (exp: number, account = 'acct-1') =>
   jwt({ exp, 'https://api.openai.com/auth': { chatgpt_account_id: account } });
+const STS = 'sts.us-west-2.amazonaws.com';
 const HOSTS = [
+  STS,
   'api.github.com',
   'api.anthropic.com',
   'chatgpt.com',
@@ -96,6 +98,22 @@ const spec = (task: string, more: Partial<SandboxRegistration> = {}): SandboxReg
   egress: null,
   ...more,
 });
+const awsUntil = (expires_at: number) =>
+  credentials.importAws({
+    access_key_id: 'ASIAIOSFODNN7EXAMPLE',
+    secret_access_key: 'x'.repeat(40),
+    session_token: 's'.repeat(20),
+    region: 'us-west-2',
+    expires_at,
+  });
+const sts = (socket: string) =>
+  via(socket, STS, '/?Action=GetCallerIdentity&Version=2011-06-15', {
+    headers: {
+      authorization:
+        'AWS4-HMAC-SHA256 Credential=AKIAANCHIPLACEHOLDER/20261227/us-west-2/sts/aws4_request, SignedHeaders=host, Signature=00',
+      'x-amz-date': '20261227T000000Z',
+    },
+  });
 const rows = () =>
   readFileSync(audit.file, 'utf8')
     .trim()
@@ -210,6 +228,40 @@ describe('sandbox registrations', () => {
       ['review', 'review-agent', 'pass:not-granted'],
     ]);
     expect(proxy.listSandboxes().map((s) => s.task)).toEqual(['dev', 'review']);
+  });
+
+  it('sends nothing with AWS credentials that ended, and says which task needs them', async () => {
+    awsUntil(Date.now() - 1);
+    const { socket } = await proxy.registerSandbox(spec('ops', { connectors: ['aws'] }));
+    const events: string[] = [];
+    approvals.watch((line) => events.push(line));
+    const answer = await sts(socket);
+    expect(answer).toMatchObject({ status: 502 });
+    expect(answer.body).toContain('AWS_LOGIN_EXPIRED');
+    expect(seen).toEqual([]);
+    expect(events.map((e) => JSON.parse(e) as object)).toContainEqual({
+      type: 'unavailable',
+      task: 'ops',
+      connector: 'aws',
+      code: 'AWS_LOGIN_EXPIRED',
+    });
+  });
+
+  it('uses no credential a moment after it ended or was removed', async () => {
+    const { socket } = await proxy.registerSandbox(spec('dev', { connectors: ['github'] }));
+    const get = () => via(socket, 'api.github.com', '/user', { headers: placeholder });
+    expect((await get()).status).toBe(200);
+    credentials.remove('github');
+    expect((await get()).status).toBe(502);
+    credentials.importToken('github', GITHUB);
+    expect((await get()).status).toBe(200);
+    // One read before it ended must not let the next one through.
+    awsUntil(Date.now() + 700);
+    const { socket: ops } = await proxy.registerSandbox(spec('ops', { connectors: ['aws'] }));
+    expect((await sts(ops)).status).toBe(200);
+    await new Promise((r) => setTimeout(r, 750));
+    expect((await sts(ops)).body).toContain('AWS_LOGIN_EXPIRED');
+    expect(seen.length).toBe(3);
   });
 
   it('injects the login of its own runtime only', async () => {

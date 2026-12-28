@@ -54,7 +54,6 @@ import { readBody, resolvePublic, upstreamRequest } from './upstream.ts';
 /** Bodies up to this size are read whole and decided with their contents; larger ones stream. */
 export const STREAM_THRESHOLD = 8 * 1024 * 1024;
 const HEAD_MAX = 64 * 1024;
-const CREDENTIAL_TTL_MS = 60_000;
 const CREDENTIAL_ALERTS_MAX = 20;
 export const PRINCIPAL = 'host';
 export const SANDBOXES_MAX = 32;
@@ -142,7 +141,6 @@ export class HostProxy {
   private outer?: Server;
   private readonly inner: Server;
   private readonly targets = new WeakMap<Socket, Target>();
-  private readonly cache = new Map<string, { until: number; value: Credential }>();
 
   constructor(
     private readonly deps: {
@@ -261,8 +259,9 @@ export class HostProxy {
     // Its own runtime's credential only, and only while there is one.
     const identifiers = this.deps.credentials.runtimeIdentifiers(spec.runtime);
     if ((spec.connectors as string[]).includes('aws')) {
-      const { region } = this.deps.credentials.egressCredential('aws');
-      if (typeof region === 'string') identifiers.aws_region = region;
+      // Not whether the credentials still work: they may be renewed while the sandbox runs.
+      const region = this.deps.credentials.awsRegion();
+      if (region) identifiers.aws_region = region;
     }
     const grants = new Set<string>([...spec.connectors, spec.runtime]);
     const name = randomBytes(6).toString('hex');
@@ -762,6 +761,13 @@ export class HostProxy {
       entry.decision = 'missing-credential';
       entry.reason = String((err as Error).message).slice(0, 100);
       audit.row(entry);
+      if (rule.grant === 'aws' && principal.sandbox)
+        this.deps.approvals.broadcast({
+          type: 'unavailable',
+          task: principal.task,
+          connector: 'aws',
+          code: entry.reason as string,
+        });
       return { refusal: plain(502, `credential unavailable (${(err as Error).message})`) };
     }
     let fresh: Headers;
@@ -1030,19 +1036,14 @@ export class HostProxy {
 
   // ── credentials, verification, notices ───────────────────
 
-  /** Drops a cached credential after the stored one changed. */
-  forget(grant: string): void {
-    this.cache.delete(grant);
-  }
-
+  /** Read from the vault each time: one that ended or was removed a moment ago is not used. */
   private credential(grant: string): Credential {
-    const hit = this.cache.get(grant);
-    if (hit && hit.until > Date.now()) return hit.value;
-    let value: Record<string, unknown>;
     try {
-      value = RUNTIME_GRANTS.has(grant)
-        ? this.deps.credentials.runtimeCredential(grant as SandboxRuntime)
-        : this.deps.credentials.egressCredential(grant);
+      return (
+        RUNTIME_GRANTS.has(grant)
+          ? this.deps.credentials.runtimeCredential(grant as SandboxRuntime)
+          : this.deps.credentials.egressCredential(grant)
+      ) as Credential;
     } catch (err) {
       throw new Error(
         err instanceof VaultError || err instanceof ControlError
@@ -1050,13 +1051,10 @@ export class HostProxy {
           : 'CREDENTIAL_ERROR',
       );
     }
-    this.cache.set(grant, { until: Date.now() + CREDENTIAL_TTL_MS, value: value as Credential });
-    return value as Credential;
   }
 
   /** Calls the connector's identity endpoint with the stored credential, read afresh. */
   async verify(connector: string): Promise<{ connector: string; account: string }> {
-    this.cache.delete(connector);
     let credential: Credential;
     try {
       credential = this.credential(connector);

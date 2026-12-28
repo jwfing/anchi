@@ -234,6 +234,7 @@ export async function hostExec(
               secret_access_key: String(v.secret_access_key ?? ''),
               region: String(v.region ?? ''),
               ...(typeof v.session_token === 'string' ? { session_token: v.session_token } : {}),
+              ...(typeof v.expires_at === 'number' ? { expires_at: v.expires_at } : {}),
             }),
           );
         }

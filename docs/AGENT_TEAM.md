@@ -81,7 +81,7 @@ anchi setup connector aws                # keys of a dedicated IAM principal and
 anchi setup connector aws --profile dev  # or a profile on this Mac, such as AWS SSO
 ```
 
-With `--profile`, the daemon exports the profile's temporary credentials with the AWS CLI on the Mac (`aws configure export-credentials`) and imports them again before they expire. The AWS CLI refreshes the SSO token while the SSO session lasts; when it ends, the daemon shows a notification and you run `aws sso login --profile dev`. In the TUI, **Connectors** offers `g` (GitHub from gh) and `p` (AWS profile).
+With `--profile`, the daemon exports the profile's temporary credentials with the AWS CLI on the Mac (`aws configure export-credentials`) and imports them again before they expire. The AWS CLI renews them while your login lasts (`aws login`, up to 12 hours; `aws sso login`, the SSO session); when it ends, the daemon shows a notification with the command to log in again and finds the new login within a minute. The computer must be on and awake for that. In the TUI, **Connectors** offers `g` (GitHub from gh) and `p` (AWS profile).
 
 Each command checks the credential with the service and prints the account it belongs to. A credential the service refuses is not kept. Run these commands in a terminal: they prompt for the secret without echo. They also read the secret from stdin when stdin is not a terminal. For AWS, stdin takes JSON: `{"accessKeyId", "secretAccessKey", "region", "sessionToken"?}`. In the TUI, the same setup is under **Connectors** and **Runtimes**.
 

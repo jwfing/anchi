@@ -233,9 +233,22 @@ export async function awsExport(profile: string, run = hostOutput): Promise<AwsE
   };
 }
 
+/** The command that logs the user in to the profile again, by how the profile logs in. */
+export async function awsLoginCommand(profile: string, run = hostOutput): Promise<string | null> {
+  const has = (key: string) =>
+    run('aws', ['configure', 'get', key, '--profile', profile]).then(
+      (v) => Boolean(v.trim()),
+      () => false,
+    );
+  if (await has('login_session')) return `aws login --profile ${profile}`;
+  if ((await has('sso_session')) || (await has('sso_start_url')))
+    return `aws sso login --profile ${profile}`;
+  return null;
+}
+
 /** Non-secret connector settings kept by the daemon (the AWS profile it refreshes). */
 export interface HostConnectors {
-  aws?: { profile: string; expiresAt: number | null };
+  aws?: { profile: string; expiresAt: number | null; login?: string | null };
 }
 
 export function readHostConnectors(file: string): HostConnectors {

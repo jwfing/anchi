@@ -35,6 +35,11 @@ interface SavedRun extends Omit<WorkflowRun, 'vars'> {
   /** Turns started again for this step: after a restart, or because no result was handed in. */
   again: { restart: number; result: number };
   waitUntil: number;
+  /**
+   * Stopped for a login only the user can renew, and goes on by itself once it works: with the
+   * task it interrupted, or with the step it did not start.
+   */
+  login?: { task: string | null; note?: string } | null;
 }
 
 export interface PullRequestCheck {
@@ -58,6 +63,8 @@ export interface WorkflowHost {
   releaseTask(task: string): void;
   wait(task: string): Promise<TaskRow>;
   pullRequest(ref: string, protectedPaths: string[]): Promise<PullRequestCheck>;
+  /** Why a step with this access cannot work now (a login that ended), or null. */
+  unavailable?(access: StepAccess): string | null;
   changed(run: WorkflowRun): void;
   log(text: string): void;
   /** How often a pending check is read again. */
@@ -172,6 +179,58 @@ export class WorkflowRuns {
     return view(run);
   }
 
+  /** The login a step's task needs does not work: stops the run until `loginRestored`. */
+  loginNeeded(task: string, reason: string): boolean {
+    const step = this.host.store.taskStep<TaskStep>(task);
+    const run = step && this.host.store.workflowRun<SavedRun>(step.run);
+    if (!run || run.status !== 'running' || run.awaiting !== task) return false;
+    // Its work is done; what still fails after that does not matter.
+    if (this.host.store.taskResult(task)) return false;
+    run.login = { task };
+    this.end(run, 'needs-you', reason);
+    this.host.cancelTask(task);
+    return true;
+  }
+
+  /** Goes on with the runs that stopped for a login. */
+  loginRestored(): void {
+    for (const { id, login } of this.host.store.workflowRuns<SavedRun>(500, 'needs-you')) {
+      if (!login) continue;
+      if (login.task === null) {
+        this.resume(id, undefined, login.note);
+        continue;
+      }
+      const { task } = login;
+      // The turn it interrupted may still be ending.
+      void this.host
+        .wait(task)
+        .then(() => new Promise((resolve) => setImmediate(resolve)))
+        .then(() => this.goOn(id, task))
+        .catch((err: Error) => this.host.log(`workflow ${id}: ${err.message}`));
+    }
+  }
+
+  private goOn(id: string, task: string): void {
+    const run = this.host.store.workflowRun<SavedRun>(id);
+    if (this.stopping || run?.status !== 'needs-you' || run.login?.task !== task) return;
+    const step = this.host.store.taskStep<TaskStep>(task)!;
+    this.host.store.transaction(() => {
+      run.login = null;
+      run.status = 'running';
+      run.reason = null;
+      run.awaiting = task;
+      this.host.sendTask(
+        task,
+        'You were interrupted because a login had ended. The user has renewed it. Continue where ' +
+          `you stopped: check the state of your work first.${handIn(step.result)}`,
+        step,
+      );
+      this.save(run);
+    });
+    this.host.log(`workflow ${run.id} (${run.workflow}) goes on: the login works again`);
+    this.follow(run);
+  }
+
   /** An agent hands in the result of the step its task runs; the last one counts. */
   submit(task: string, given: unknown): { ok: true } {
     const step = this.host.store.taskStep<TaskStep>(task);
@@ -200,12 +259,18 @@ export class WorkflowRuns {
   private apply(run: SavedRun, d: Decision, note?: string): void {
     run.vars = d.vars;
     run.awaiting = null;
+    run.login = null;
     run.again = { restart: 0, result: 0 };
     if (d.kind === 'end') return this.end(run, d.outcome, d.reason);
     run.state = d.state;
     run.waitUntil = Date.now() + (d.step.check?.minutes ?? 0) * 60_000;
     let task: TaskRow | undefined;
     if (d.step.run) {
+      const reason = this.host.unavailable?.(d.step.run.access);
+      if (reason) {
+        run.login = { task: null, ...(note ? { note } : {}) };
+        return this.end(run, 'needs-you', reason);
+      }
       try {
         task = this.startTask(run, d.step.run, note);
       } catch (err) {

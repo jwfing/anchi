@@ -14,6 +14,9 @@ Follows the Keep a Changelog structure. The version comes from `anchi/package.js
 - `slack_replies` reads a Slack thread, in task sandboxes and on a remote server (update one with `anchi setup install`). Threads were invisible to agents before: `slack_history` lists only their first messages.
 - `slack_channels` lists every channel the bot has joined, page by page. In a workspace with many channels it could miss some, or answer with none.
 
+- A workflow stops when the AWS login its step needs has ended, says which command renews it (`aws login` or `aws sso login`), and goes on by itself within a minute after you logged in: in the same task if it was interrupted, or with the step it had not started.
+- AWS profiles that log in with `aws login` keep working: their credentials last 15 minutes and are renewed in time while the login lasts. Before, they could end up to five minutes early, and a network failure during a renewal removed the connection. Expired credentials are no longer sent.
+
 ### Changed
 
 - The desktop app's agent list shows the agents with work under way and the one that is open. **Show all** lists the rest, those of machines that are off included.

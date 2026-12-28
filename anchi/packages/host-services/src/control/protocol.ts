@@ -142,6 +142,8 @@ export const requestSchema = z.discriminatedUnion('op', [
     secret_access_key: z.string().min(1).max(200),
     session_token: z.string().min(1).max(4096).optional(),
     region: z.string().min(1).max(40),
+    /** When temporary credentials end, in milliseconds since 1970. */
+    expires_at: z.number().int().positive().optional(),
   }),
   z.strictObject({ op: z.literal('services.rules'), token }),
   z.strictObject({
@@ -175,6 +177,8 @@ export type WatchEvent =
   | { type: 'pending'; approval: ApprovalItem }
   | { type: 'resolved'; id: string }
   | { type: 'notice'; task: string; text: string }
+  /** A task's request was refused because there is no credential that works for it. */
+  | { type: 'unavailable'; task: string; connector: string; code: string }
   | {
       type: 'credential';
       task: string;

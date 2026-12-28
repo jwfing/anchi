@@ -1862,7 +1862,7 @@ export function App({
           kind: 'text',
           title: 'Connect AWS through a profile',
           label:
-            'AWS profile on this computer (for SSO, run `aws sso login --profile …` first). Anchi ' +
+            'AWS profile on this computer (log in first: `aws login` or `aws sso login`). Anchi ' +
             'exports its temporary credentials and refreshes them before they expire.',
           input: '',
           submit: (profile) => client.call('connectors.awsProfile', { profile }),

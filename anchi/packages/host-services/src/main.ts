@@ -108,25 +108,19 @@ export class HostServices {
           })),
         'runtimes.importClaude': (r) => {
           const request = r as Extract<ControlRequest, { op: 'runtimes.importClaude' }>;
-          const status = this.guarded(() =>
+          return this.guarded(() =>
             this.credentials.importClaude(request.value, request.expires_at),
           );
-          this.proxy.forget('claude');
-          return status;
         },
         'runtimes.importCodex': (r) => {
           const request = r as Extract<ControlRequest, { op: 'runtimes.importCodex' }>;
-          const status = this.guarded(() =>
+          return this.guarded(() =>
             this.credentials.importCodex(request.access_token, request.account_id),
           );
-          this.proxy.forget('codex');
-          return status;
         },
         'runtimes.remove': (r) => {
           const { runtime } = r as Extract<ControlRequest, { op: 'runtimes.remove' }>;
-          const status = this.guarded(() => this.credentials.removeRuntime(runtime));
-          this.proxy.forget(runtime);
-          return status;
+          return this.guarded(() => this.credentials.removeRuntime(runtime));
         },
         'settings.set': (r) => {
           const request = r as Extract<ControlRequest, { op: 'settings.set' }>;

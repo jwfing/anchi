@@ -53,6 +53,8 @@ let hub: Hub;
 let runs: WorkflowRuns;
 let starts: string[][];
 let facts: Partial<PullRequestCheck>[];
+/** Why steps with linear access cannot work now. */
+let noLogin: string | null;
 
 class Transport implements GuestTransport {
   spawn(args: string[]) {
@@ -104,6 +106,7 @@ function boot() {
         ...next,
       } as PullRequestCheck;
     },
+    unavailable: (access) => ('linear' in access ? noLogin : null),
     changed: () => {},
     log: () => {},
     pollMs: 5,
@@ -136,6 +139,7 @@ beforeEach(() => {
   writeFileSync(join(root, 'workflows/ship.yaml'), FILE);
   starts = [];
   facts = [{ head: HEAD }];
+  noLogin = null;
   boot();
 });
 afterEach(halt);
@@ -261,6 +265,48 @@ it('stops when the user cancels its task, and resumes where asked', async () => 
   // There is no pull request yet, so a reviewer would have nothing it may comment on.
   expect(runs.resume(id, 'reviewing')).toMatchObject({ status: 'needs-you' });
   expect(() => hub.retryTask(task, true)).toThrow('resume its run');
+});
+
+it('starts no step whose login has ended, and starts it once the login works', async () => {
+  noLogin = 'log in again';
+  const { id, status, reason, steps } = runs.start('ship', { dev: DEV, review: APPROVE });
+  expect([status, reason, steps]).toEqual(['needs-you', 'log in again', []]);
+  // Still not working: it keeps waiting, also when the user resumes it.
+  runs.loginRestored();
+  expect(runs.resume(id)).toMatchObject({ status: 'needs-you', steps: [] });
+  expect(starts).toEqual([]);
+  noLogin = null;
+  await halt();
+  boot();
+  runs.loginRestored();
+  expect(await ended(id)).toMatchObject({ status: 'completed' });
+});
+
+it('interrupts a step whose login ends, and goes on in the same task', async () => {
+  const id = runs.start('ship', { dev: 'hang', review: APPROVE }).id;
+  const task = runs.get(id).steps[0]!.task!;
+  await vi.waitFor(() => expect(hub.liveTasks()).toContain(task), 10_000);
+  expect(runs.loginNeeded('t-0123456789', 'x')).toBe(false);
+  expect(runs.loginNeeded(task, 'log in again')).toBe(true);
+  expect(runs.loginNeeded(task, 'log in again')).toBe(false);
+  expect(runs.get(id)).toMatchObject({ status: 'needs-you', reason: 'log in again' });
+  // At once, while the turn is still ending, and twice.
+  runs.loginRestored();
+  runs.loginRestored();
+  await vi.waitFor(() => expect(runs.get(id).reason).toMatch(/^dev: /), 15_000);
+  expect(store.events(task).some((e) => JSON.stringify(e).includes('user has renewed it'))).toBe(
+    true,
+  );
+  expect(runs.get(id).steps.filter((s) => s.state === 'developing').length).toBe(1);
+});
+
+it('leaves a run the user cancelled or resumed alone when the login works again', async () => {
+  noLogin = 'log in again';
+  const cancelled = runs.start('ship', { dev: DEV, review: APPROVE }).id;
+  runs.cancel(cancelled);
+  noLogin = null;
+  runs.loginRestored();
+  expect(runs.get(cancelled)).toMatchObject({ status: 'cancelled', steps: [] });
 });
 
 it('refuses a broken workflow, unknown input and unknown runs', () => {

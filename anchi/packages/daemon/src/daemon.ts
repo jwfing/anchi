@@ -78,6 +78,7 @@ import {
   APP_VERSION,
   AWS_PROFILE,
   awsExport,
+  awsLoginCommand,
   ghToken,
   hostConnectorsFile,
   hostOutput,
@@ -88,6 +89,7 @@ import {
   SetupRunner,
   VAULT_KEY,
   writeHostConnectors,
+  type HostConnectors,
 } from './host.ts';
 import { CELL_CEILING, DEFAULT_MAX_CELLS, Hub } from './hub.ts';
 import { agentSummary, type BuilderAgentInfo, builderInventoryText } from './inventory.ts';
@@ -141,10 +143,11 @@ function optionalAccount(v: unknown): string | undefined {
 
 const STATUSES: TaskStatus[] = ['queued', 'running', 'done', 'failed', 'cancelled'];
 
-const AWS_REFRESH_EVERY_MS = 5 * 60_000;
+const AWS_REFRESH_EVERY_MS = 60_000;
 /** How long deleting a task waits for its sandbox to go. */
 const DELETE_WAIT_MS = 20_000;
-const AWS_REFRESH_AHEAD_MS = 15 * 60_000;
+/** The AWS CLI renews a login's 15-minute credentials in their last 5 minutes, not before. */
+const AWS_REFRESH_AHEAD_MS = 5 * 60_000;
 
 export interface DaemonOptions {
   layout: HomeLayout;
@@ -695,6 +698,9 @@ export class Daemon {
     return 90;
   }
   private awsRefreshFailing = false;
+  private awsRefresh?: Promise<void>;
+  /** Tasks told once that AWS needs a login. */
+  private awsNoted = new Set<string>();
 
   constructor(private opts: DaemonOptions) {
     this.hostLogins = opts.hostLogins ?? new HostLogins();
@@ -773,6 +779,9 @@ export class Daemon {
         `${task.id}: to ${c.host}. Anchi's credentials never enter a cell; see the task's access (a).`,
       );
     });
+    this.approvals.on('unavailable', ({ task, connector }) => {
+      if (connector === 'aws') void this.awsUnavailable(task);
+    });
     this.approvals.on('notice', ({ task, text }) => {
       if (this.store.getTask(task)) this.hub.notice(task, text);
     });
@@ -826,6 +835,7 @@ export class Daemon {
           180_000,
         )) as PullRequestCheck;
       },
+      unavailable: (access) => (Object.hasOwn(access, 'aws') ? this.awsEnded() : null),
       changed: (run) => {
         this.broadcast('workflow', { run });
         if (run.status !== 'running' && run.status !== 'cancelled' && this.clients.size === 0)
@@ -1561,8 +1571,11 @@ export class Daemon {
     'connectors.set': async (params) => {
       const secret = connectorSecret(params);
       // Keys entered by hand replace a profile the daemon was refreshing.
-      if (secret.id === 'aws') this.setAwsProfile(undefined);
-      return this.connect(secret);
+      if (secret.id !== 'aws') return this.connect(secret);
+      this.setAwsProfile(undefined);
+      const status = await this.connect(secret);
+      this.awsRestored();
+      return status;
     },
     'connectors.importGh': async () =>
       this.connect({ id: 'github', token: await ghToken(this.hostRun) }),
@@ -1571,8 +1584,10 @@ export class Daemon {
       if (!AWS_PROFILE.test(name)) throw new Error('invalid AWS profile name');
       const exported = await awsExport(name, this.hostRun);
       const { expiresAt, ...secret } = exported;
-      const status = await this.connect({ id: 'aws', ...secret });
-      this.setAwsProfile({ profile: name, expiresAt });
+      const status = await this.connect({ id: 'aws', ...secret }, expiresAt);
+      const login = await awsLoginCommand(name, this.hostRun);
+      this.setAwsProfile({ profile: name, expiresAt, login });
+      this.awsRestored();
       return { ...status, profile: name };
     },
     'connectors.remove': async ({ id }) => {
@@ -1702,8 +1717,11 @@ export class Daemon {
   };
 
   /** Stores a credential, verifies it with the service and records the account it reports. */
-  private async connect(secret: ConnectorSecret): Promise<ConnectorStatus> {
-    await this.guest.setConnector(secret);
+  private async connect(
+    secret: ConnectorSecret,
+    expiresAt?: number | null,
+  ): Promise<ConnectorStatus> {
+    await this.guest.setConnector(secret, expiresAt);
     let account: string;
     try {
       account = await this.guest.verifyConnector(secret.id);
@@ -1728,7 +1746,7 @@ export class Daemon {
     return readHostConnectors(hostConnectorsFile(this.opts.layout.root));
   }
 
-  private setAwsProfile(aws: { profile: string; expiresAt: number | null } | undefined) {
+  private setAwsProfile(aws: HostConnectors['aws']) {
     const value = this.hostConnectors();
     if (aws) value.aws = aws;
     else delete value.aws;
@@ -1736,28 +1754,80 @@ export class Daemon {
   }
 
   /**
-   * Re-imports the AWS profile's temporary credentials before they expire. The host AWS CLI
-   * refreshes the SSO token while the SSO session lasts; after that the user logs in again.
+   * Imports the AWS profile's temporary credentials again shortly before they end. The host AWS
+   * CLI renews them while the user's login lasts; after that the user logs in again, and the
+   * next attempt, a minute later at most, finds it.
    */
-  async refreshAws(now = Date.now()): Promise<void> {
+  refreshAws(now = Date.now()): Promise<void> {
+    this.awsRefresh ??= this.renewAws(now).finally(() => (this.awsRefresh = undefined));
+    return this.awsRefresh;
+  }
+
+  private async renewAws(now: number): Promise<void> {
     const aws = this.hostConnectors().aws;
     if (!aws || aws.expiresAt === null || aws.expiresAt - now > AWS_REFRESH_AHEAD_MS) return;
     try {
       const { expiresAt, ...secret } = await awsExport(aws.profile, this.hostRun);
-      await this.connect({ id: 'aws', ...secret });
-      this.setAwsProfile({ profile: aws.profile, expiresAt });
+      if (expiresAt !== null && expiresAt <= now) throw new Error('the AWS CLI has expired ones');
+      // The CLI keeps its own until a few minutes before they end.
+      if (expiresAt === aws.expiresAt) return void (this.awsRefreshFailing = false);
+      // Connected by hand or removed meanwhile.
+      if (this.hostConnectors().aws?.profile !== aws.profile) return;
+      await this.guest.setConnector({ id: 'aws', ...secret }, expiresAt);
+      this.setAwsProfile({ ...aws, expiresAt });
       this.awsRefreshFailing = false;
       this.log(`aws credentials of profile ${aws.profile} refreshed`);
+      // Only the label: a network that is down for a moment must not end the connection.
+      await this.guest
+        .verifyConnector('aws')
+        .then((account) => this.guest.setConnectorAccount('aws', account))
+        .catch((err: Error) => this.log(`aws account not checked: ${err.message}`));
+      this.awsRestored();
     } catch (err) {
-      this.log(`aws refresh failed: ${(err as Error).message}`);
-      if (!this.awsRefreshFailing && !this.opts.quiet) {
-        void desktopNotify(
-          'Anchi: AWS credentials expire soon',
-          `Run \`aws sso login --profile ${aws.profile}\` on this Mac.`,
-        );
-      }
+      if (this.awsRefreshFailing) return;
       this.awsRefreshFailing = true;
+      this.log(`aws refresh failed: ${(err as Error).message}`);
+      const login = await awsLoginCommand(aws.profile, this.hostRun);
+      if (this.hostConnectors().aws?.profile !== aws.profile) return;
+      this.setAwsProfile({ ...aws, login });
+      if (!this.opts.quiet) void desktopNotify('Anchi: AWS login has ended', this.awsHint());
     }
+  }
+
+  private awsHint(): string {
+    const aws = this.hostConnectors().aws;
+    if (!aws) return 'AWS is not connected: run `anchi setup connector aws --profile <name>`.';
+    return aws.login
+      ? `Run \`${aws.login}\` on the computer the daemon runs on.`
+      : `Renew the credentials of AWS profile ${aws.profile} on the computer the daemon runs on.`;
+  }
+
+  /** Why AWS cannot be used now, or null as far as the daemon knows. */
+  private awsEnded(): string | null {
+    const aws = this.hostConnectors().aws;
+    if (!aws || aws.expiresAt === null || aws.expiresAt > Date.now()) return null;
+    return `AWS credentials have ended and could not be renewed. ${this.awsHint()} The workflow then goes on by itself.`;
+  }
+
+  /** The proxy refused a task's AWS request for want of a credential. */
+  private async awsUnavailable(taskId: string): Promise<void> {
+    // After sleep the login may still be good and only the credentials old.
+    await this.refreshAws();
+    if (this.stopping || !this.store.getTask(taskId)) return;
+    const connected = (await this.connectorStatus('aws').catch(() => undefined))?.connected;
+    const reason =
+      this.awsEnded() ??
+      (connected === false ? `${this.awsHint()} The workflow then goes on by itself.` : null);
+    if (!reason) return;
+    if (!this.workflows.loginNeeded(taskId, reason) && !this.awsNoted.has(taskId)) {
+      this.awsNoted.add(taskId);
+      this.hub.notice(taskId, `⚠ AWS refused: ${this.awsHint()}`);
+    }
+  }
+
+  private awsRestored(): void {
+    this.awsNoted.clear();
+    this.workflows.loginRestored();
   }
 
   /** Closes cells left behind by a previous daemon. A VM that is not up yet is not an error. */
@@ -1850,6 +1920,10 @@ export class Daemon {
     }, 10 * 60_000);
     this.sweepTimer.unref();
     this.awsTimer = setInterval(() => void this.refreshAws(), AWS_REFRESH_EVERY_MS);
+    // The user may have logged in again while no daemon ran.
+    void this.refreshAws().then(() => {
+      if (!this.stopping && this.hostConnectors().aws && !this.awsEnded()) this.awsRestored();
+    });
     this.awsTimer.unref();
     this.log(`daemon ${process.pid} listening on ${layout.socketFile}`);
   }
