@@ -48,7 +48,7 @@ function readYaml<T>(file: string, schema: z.ZodType<T>): T {
   return parseYamlAs(readFileSync(file, 'utf8'), schema, file);
 }
 
-function listIds(dir: string): string[] {
+export function listIds(dir: string): string[] {
   if (!existsSync(dir)) return [];
   return readdirSync(dir)
     .filter((f) => ['.yaml', '.yml'].includes(extname(f)))
@@ -74,7 +74,7 @@ export function listImageIds(layout: HomeLayout = homeLayout()): string[] {
   return listIds(layout.imagesDir);
 }
 
-function findYaml(dir: string, id: string): string | undefined {
+export function findYaml(dir: string, id: string): string | undefined {
   return ['.yaml', '.yml'].map((ext) => join(dir, id + ext)).find((f) => existsSync(f));
 }
 

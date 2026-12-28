@@ -9,6 +9,7 @@ import {
   listWorkflowIds,
   loadWorkflow,
   PULL_REQUEST_REF,
+  type Runtime,
   startRun,
   type StepAccess,
   type WorkflowDefinition,
@@ -20,7 +21,10 @@ import type { Store } from './store.ts';
 
 /** What a workflow's step gives its task, in place of what the agent's file grants. */
 export interface TaskStep {
-  run: string;
+  /** The workflow run it belongs to; none for a task agent a conductor made. */
+  run?: string;
+  /** What the conductor chose beside the access. */
+  role?: { runtime: Runtime; repository: string | null };
   access: StepAccess;
   commentOn: string | null;
   result: WorkflowRunStep['result'];
@@ -76,10 +80,10 @@ const CHECK_FAILURES_MAX = 5;
 const HISTORY_MAX = 200;
 const RUN_ID = /^w-[0-9a-f]{10}$/;
 
-const handIn = (spec: WorkflowRunStep['result']) =>
+export const handIn = (spec: WorkflowRunStep['result']) =>
   Object.keys(spec).length
     ? '\n\nWhen the work is done, hand in the result with the tool `anchi_submit_result`; the ' +
-      'workflow reads that, not your reply. Its fields:\n' +
+      'one who gave you this work reads that, not only your reply. Its fields:\n' +
       Object.entries(spec)
         .map(([k, t]) => `- ${k}: ${Array.isArray(t) ? `one of ${t.join(', ')}` : NOTES[t]}`)
         .join('\n')
@@ -182,7 +186,7 @@ export class WorkflowRuns {
   /** The login a step's task needs does not work: stops the run until `loginRestored`. */
   loginNeeded(task: string, reason: string): boolean {
     const step = this.host.store.taskStep<TaskStep>(task);
-    const run = step && this.host.store.workflowRun<SavedRun>(step.run);
+    const run = step?.run ? this.host.store.workflowRun<SavedRun>(step.run) : undefined;
     if (!run || run.status !== 'running' || run.awaiting !== task) return false;
     // Its work is done; what still fails after that does not matter.
     if (this.host.store.taskResult(task)) return false;
@@ -234,7 +238,7 @@ export class WorkflowRuns {
   /** An agent hands in the result of the step its task runs; the last one counts. */
   submit(task: string, given: unknown): { ok: true } {
     const step = this.host.store.taskStep<TaskStep>(task);
-    const run = step && this.host.store.workflowRun<SavedRun>(step.run);
+    const run = step?.run ? this.host.store.workflowRun<SavedRun>(step.run) : undefined;
     if (!step || !run || run.status !== 'running' || run.awaiting !== task)
       throw new Error('no workflow waits for a result of this task');
     const checked = checkResult(step.result, given);

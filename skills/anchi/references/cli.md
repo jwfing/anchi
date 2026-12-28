@@ -43,6 +43,8 @@ Commands:
                                    delegated and their transcripts
   scan <task>                      Credential-invariant scan of a task's live
                                    cell
+  roles                            Roles conductors make task agents from:
+                                   shipped ones and those in ~/.anchi/roles
   workflow                         Workflows of agents, from ~/.anchi/workflows,
                                    and their runs
   skills                           Skills agents can use
@@ -245,6 +247,14 @@ Delete a finished task, the tasks it delegated and their transcripts
 Usage: anchi scan [options] <task>
 
 Credential-invariant scan of a task's live cell
+```
+
+### `anchi roles`
+
+```text
+Usage: anchi roles [options]
+
+Roles conductors make task agents from: shipped ones and those in ~/.anchi/roles
 ```
 
 ### `anchi workflow`

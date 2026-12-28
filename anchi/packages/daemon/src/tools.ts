@@ -1,5 +1,14 @@
 import { delegateRefSchema } from '@anchi/protocol';
-import { SERVICE_CONNECTORS, type ResolvedAgent } from '@anchi/core';
+import {
+  idSchema,
+  PULL_REQUEST_REF,
+  REPOSITORY,
+  type ResolvedAgent,
+  resultSpecSchema,
+  runtimeSchema,
+  SERVICE_CONNECTORS,
+  stepAccessSchema,
+} from '@anchi/core';
 import type { AgentSummary, TaskRow } from '@anchi/protocol';
 import { z } from 'zod';
 import type { TaskStep } from './workflows.ts';
@@ -12,6 +21,40 @@ export interface ToolContext {
   signal?: AbortSignal;
 }
 
+const spawnArgs = {
+  role: idSchema,
+  task: z
+    .string()
+    .min(1)
+    .max(20_000)
+    .describe('What to do, with all context it needs: it sees nothing of your conversation.'),
+  repository: z
+    .string()
+    .regex(REPOSITORY, 'owner/repo')
+    .optional()
+    .describe('owner/repo the work is in; decides which rules of the role apply.'),
+  pull_request: z
+    .string()
+    .regex(PULL_REQUEST_REF, 'owner/repo#number')
+    .optional()
+    .describe('owner/repo#number the work is on; needed to comment on it.'),
+  runtime: runtimeSchema.optional().describe("One of the role's runtimes; the first by default."),
+  access: stepAccessSchema
+    .optional()
+    .describe(
+      "Less than the role's access, by connector: read, comment, ask or write. Give only what " +
+        "the task needs; by default the role's whole access.",
+    ),
+  result: resultSpecSchema
+    .optional()
+    .describe(
+      'Fields it must hand in, by name: text, number, boolean, commit, pull-request, or a list ' +
+        'of allowed words. They come back as `output`.',
+    ),
+};
+const spawnRequest = z.strictObject(spawnArgs);
+export type SpawnRequest = z.infer<typeof spawnRequest>;
+
 /** Services the tools use, provided by the hub. */
 export interface ToolHost {
   agents(): AgentSummary[];
@@ -22,6 +65,10 @@ export interface ToolHost {
     text: string,
     requestKey?: string,
   ): TaskRow;
+  spawn(parent: TaskRow, agent: ResolvedAgent, request: SpawnRequest, requestKey?: string): TaskRow;
+  roles(agent: ResolvedAgent): Record<string, unknown>[];
+  /** What the task handed in: null when nothing yet, undefined when nothing was asked for. */
+  output(taskId: string): Record<string, unknown> | null | undefined;
   sendTask(taskId: string, text: string, requestKey?: string): TaskRow;
   getTask(taskId: string): TaskRow;
   children(taskId: string): TaskRow[];
@@ -59,8 +106,16 @@ const waitArgs = {
     ),
 };
 
-function summary(t: TaskRow) {
-  return { task: t.id, agent: t.agentId, status: t.status, result: t.result, links: t.links };
+function summary(host: ToolHost, t: TaskRow) {
+  const output = host.output(t.id);
+  return {
+    task: t.id,
+    agent: t.agentId,
+    status: t.status,
+    result: t.result,
+    links: t.links,
+    ...(output === undefined ? {} : { output }),
+  };
 }
 
 /** The task, if it was delegated by `ctx.task`; tools never reach other tasks. */
@@ -79,7 +134,7 @@ async function waitFor(
   signal?: AbortSignal,
 ) {
   signal?.throwIfAborted();
-  if (!wait) return { ...summary(t), note: 'started; use anchi_task_status to follow it' };
+  if (!wait) return { ...summary(host, t), note: 'started; use anchi_task_status to follow it' };
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<null>((r) => (timer = setTimeout(() => r(null), minutes * 60_000)));
   // The waiting turn holds its cell but does no work: the delegated task may take its place.
@@ -99,11 +154,16 @@ async function waitFor(
     clearTimeout(timer);
     if (abort) signal?.removeEventListener('abort', abort);
   }
-  if (done) return summary(done);
-  return { ...summary(host.getTask(t.id)), note: 'still running; use anchi_task_status later' };
+  if (done) return summary(host, done);
+  return {
+    ...summary(host, host.getTask(t.id)),
+    note: 'still running; use anchi_task_status later',
+  };
 }
 
+const conducts = (agent: ResolvedAgent) => agent.roles.length > 0;
 const delegates = (agent: ResolvedAgent) => agent.delegates.length > 0;
+const leads = (agent: ResolvedAgent) => delegates(agent) || conducts(agent);
 
 export interface AnchiTool<A extends z.ZodType = z.ZodType> {
   name: string;
@@ -157,7 +217,7 @@ export const WORKFLOW_TOOLS: AnchiTool[] = [
   tool({
     name: 'anchi_submit_result',
     description:
-      'Hand in the result of this workflow step, with the fields your request names. Call it once ' +
+      'Hand in the result of this task, with the fields your request names. Call it once ' +
       'the work is done; calling it again replaces the result.',
     args: z.strictObject({ result: z.record(z.string().max(40), z.unknown()) }),
     available: (agent) => agent.step !== undefined,
@@ -193,16 +253,17 @@ export const DELEGATION_TOOLS: AnchiTool[] = [
   }),
   tool({
     name: 'anchi_task_status',
-    description: 'Status, result and links of a task you delegated.',
+    description: 'Status, result and links of a task you delegated or a task agent you made.',
     args: z.strictObject({ task: taskId }),
-    available: delegates,
-    run: async (ctx, a, host) => summary(ownChild(ctx, host, a.task)),
+    available: leads,
+    run: async (ctx, a, host) => summary(host, ownChild(ctx, host, a.task)),
   }),
   tool({
     name: 'anchi_send_to_task',
-    description: 'Send a follow-up message to a task you delegated, continuing its conversation.',
+    description:
+      'Send a follow-up message to a task you delegated or a task agent you made, continuing its conversation.',
     args: z.strictObject({ task: taskId, message: z.string().min(1).max(20_000), ...waitArgs }),
-    available: delegates,
+    available: leads,
     run: async (ctx, a, host) => {
       ownChild(ctx, host, a.task);
       return waitFor(
@@ -217,10 +278,43 @@ export const DELEGATION_TOOLS: AnchiTool[] = [
   }),
   tool({
     name: 'anchi_list_tasks',
-    description: 'The tasks you delegated from this task, with their status.',
+    description:
+      'The tasks you delegated and the task agents you made from this task, with their status.',
     args: z.strictObject({}),
-    available: delegates,
-    run: async (ctx, _a, host) => ({ tasks: host.children(ctx.task.id).map(summary) }),
+    available: leads,
+    run: async (ctx, _a, host) => ({
+      tasks: host.children(ctx.task.id).map((t) => summary(host, t)),
+    }),
+  }),
+];
+
+export const ROLE_TOOLS: AnchiTool[] = [
+  tool({
+    name: 'anchi_list_roles',
+    description:
+      'The roles you may make task agents from: what each is for, its runtimes and the most ' +
+      'access it may have.',
+    args: z.strictObject({}),
+    available: conducts,
+    run: async ({ agent }, _args, host) => ({ roles: host.roles(agent) }),
+  }),
+  tool({
+    name: 'anchi_spawn',
+    description:
+      'Make a task agent from a role (one of anchi_list_roles) for one part of the work. It runs ' +
+      'in a sandbox of its own that is removed afterwards. By default waits for its turn to ' +
+      'finish and returns the result. Go on in the same task agent with anchi_send_to_task.',
+    args: z.strictObject({ ...spawnArgs, ...waitArgs }),
+    available: conducts,
+    run: async (ctx, { wait, timeout_minutes, ...request }, host) =>
+      waitFor(
+        host,
+        ctx.task,
+        host.spawn(ctx.task, ctx.agent, request, ctx.requestKey),
+        wait,
+        timeout_minutes,
+        ctx.signal,
+      ),
   }),
 ];
 
@@ -230,7 +324,7 @@ export class ToolDispatcher {
 
   constructor(
     private host: ToolHost,
-    tools: AnchiTool[] = [...BASE_TOOLS, ...DELEGATION_TOOLS, ...WORKFLOW_TOOLS],
+    tools: AnchiTool[] = [...BASE_TOOLS, ...DELEGATION_TOOLS, ...ROLE_TOOLS, ...WORKFLOW_TOOLS],
   ) {
     for (const t of tools) this.add(t);
   }

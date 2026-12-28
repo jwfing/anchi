@@ -23,6 +23,23 @@ export const stepAccessSchema = z.partialRecord(
   z.enum(['read', 'comment', 'ask', 'write']),
 );
 
+/** Why a connector cannot have the level, or undefined. */
+export function accessIssue(connector: string, level: string): string | undefined {
+  if (level !== 'read' && level !== 'comment') return undefined;
+  if (![...PROXY_CONNECTORS, ...HOST_SERVICE_CONNECTORS].includes(connector as never))
+    return 'only ask and write are enforced for it';
+  return level === 'comment' && connector !== 'github' ? 'comment is for github' : undefined;
+}
+
+/** What an agent must hand in. Everything else it says is for people. */
+export const resultSpecSchema = z.record(
+  name,
+  z.union([
+    z.enum(['text', 'number', 'boolean', 'commit', 'pull-request']),
+    z.array(z.string().min(1).max(100)).min(1).max(20),
+  ]),
+);
+
 const runSchema = z.strictObject({
   agent: idSchema,
   access: stepAccessSchema.default({}),
@@ -31,16 +48,7 @@ const runSchema = z.strictObject({
   continue: name.optional(),
   /** The pull request `comment` is for, as `owner/repo#number`. */
   pullRequest: expr.optional(),
-  /** What the agent must hand in. Everything else it says is for people, not for the workflow. */
-  result: z
-    .record(
-      name,
-      z.union([
-        z.enum(['text', 'number', 'boolean', 'commit', 'pull-request']),
-        z.array(z.string().min(1).max(100)).min(1).max(20),
-      ]),
-    )
-    .default({}),
+  result: resultSpecSchema.default({}),
 });
 
 const transitionSchema = z
@@ -141,13 +149,10 @@ export const workflowSchema = z
       if (Object.hasOwn(run.result, 'ok'))
         issue([...at, 'run', 'result', 'ok'], '"ok" is reserved');
       for (const [connector, level] of Object.entries(run.access)) {
-        if (level !== 'read' && level !== 'comment') continue;
-        if (![...PROXY_CONNECTORS, ...HOST_SERVICE_CONNECTORS].includes(connector as never))
-          issue([...at, 'run', 'access', connector], 'only ask and write are enforced for it');
-        if (level !== 'comment') continue;
-        if (connector !== 'github')
-          issue([...at, 'run', 'access', connector], 'comment is for github');
-        else if (!run.pullRequest) issue([...at, 'run'], 'comment needs pullRequest');
+        const problem = accessIssue(connector, level);
+        if (problem) issue([...at, 'run', 'access', connector], problem);
+        else if (level === 'comment' && !run.pullRequest)
+          issue([...at, 'run'], 'comment needs pullRequest');
       }
       if (run.continue === undefined) continue;
       const earlier = Object.hasOwn(def.states, run.continue)

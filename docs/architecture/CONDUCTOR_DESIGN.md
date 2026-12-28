@@ -1,6 +1,6 @@
 # Conductors, roles and task agents
 
-**Status (2026-12-27): proposal, nothing here is built.** What exists today is marked as such.
+**Status (2026-12-27): step 1 is built, with one role per task agent; [Roles](../ROLES.md) says how to use it. The rest is a proposal.** Where the text below differs from Roles, Roles describes what exists.
 
 ## Why
 
@@ -123,7 +123,6 @@ The daemon stays on the user's computer. Conductors and sub-conductors run in lo
 4. **Remote and sources:** `where` per task agent (today the settings choose per agent id); Slack, Linear and GitHub sources open jobs.
 5. **Per-repository access** in the proxy, earlier if a source that strangers can write to is connected.
 
-## To decide
+## Decisions
 
-- Do single-role task agents cover the first version? Combinations are cheap to add later and hard to take back.
-- Should a conductor have notes that last across jobs? They help, and they carry a misleading text from one job into the next. Proposal: the user approves each note.
+Decided: the first version has one role per task agent, since combinations are cheap to add later and hard to take back; a conductor gets notes that last across jobs, and the user approves each, since a note can carry a misleading text from one job into the next.

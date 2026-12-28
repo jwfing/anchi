@@ -300,7 +300,11 @@ export async function confirmation(
     };
   if (call.method === 'builder.apply') {
     const proposal = (await read('builder.proposal', call.params)) as BuilderProposal;
-    const { execution, delegates = [] } = parseYamlAs(proposal.agentYaml, agentLayerSchema);
+    const {
+      execution,
+      delegates = [],
+      roles = [],
+    } = parseYamlAs(proposal.agentYaml, agentLayerSchema);
     let delegation = '';
     if (delegates.length) {
       const before =
@@ -312,6 +316,8 @@ export async function confirmation(
       if (added.length)
         delegation = `Allow @${proposal.agentId} to delegate tasks to ${added.map((id) => `@${id}`).join(', ')}. Recipients keep their own access and approval rules.`;
     }
+    if (roles.length)
+      delegation += `${delegation ? ' ' : ''}Allow @${proposal.agentId} to make task agents from the roles ${roles.join(', ')}, with up to each role's access.`;
     if (!execution)
       return delegation
         ? {

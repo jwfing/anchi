@@ -473,6 +473,21 @@ const workflowLine = (r: WorkflowRun) =>
     r.reason ? `  ${sanitizeLine(r.reason).slice(0, 200)}` : ''
   }`;
 
+program
+  .command('roles')
+  .description('Roles conductors make task agents from: shipped ones and those in ~/.anchi/roles')
+  .action(() =>
+    withClient(async (client) => {
+      for (const r of await client.call('roles.list')) {
+        const access = Object.entries(r.access).map(([c, level]) => `${c}: ${level}`);
+        console.log(
+          `${r.id.padEnd(16)} ${r.file ? 'yours  ' : 'shipped'}  ${r.runtimes.join(', ')}  ` +
+            `${access.join(', ') || 'no access'}  ${sanitizeLine(r.description)}`,
+        );
+        if (r.error) console.log(styleText('red', r.error));
+      }
+    }),
+  );
 const workflowCmd = program
   .command('workflow')
   .description('Workflows of agents, from ~/.anchi/workflows, and their runs');

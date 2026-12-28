@@ -864,7 +864,8 @@ export class Daemon {
     this.peers = new PeerNetwork({
       layout: opts.layout,
       store: this.store,
-      agents: () => this.hub.summaries(),
+      // A role is not an agent others can give work to.
+      agents: () => this.hub.summaries().filter((a) => !a.role),
       handle: (node, method, params) => this.peerTasks.handle(node, method, params),
       intervalMs: opts.peerPollMs,
       changed: () => {
@@ -1001,6 +1002,7 @@ export class Daemon {
         { id: 'hermes', connected: known ? (status.hermes?.connected ?? false) : null },
       ],
       agents: [...this.hub.summaries(), ...this.peerTasks.agents()]
+        .filter((a) => !a.role)
         .map((a) => a.id)
         .filter((id) => id !== BUILDER_ID),
       peerAgents: this.peers
@@ -1039,6 +1041,7 @@ export class Daemon {
       connectors: this.lastInventory?.connectors ?? [],
       runtimes: this.lastInventory?.runtimes ?? [],
       agents: [...this.hub.summaries(), ...this.peerTasks.agents()]
+        .filter((a) => !a.role)
         .map((a) => a.id)
         .filter((id) => id !== BUILDER_ID),
       peerAgents: this.peers
@@ -1311,6 +1314,7 @@ export class Daemon {
       if (this.guestOutdated) this.hub.notice(task.id, this.guestWarning());
       return task;
     },
+    'roles.list': () => this.hub.roles(),
     'workflows.list': () => this.workflows.list(),
     'workflows.start': ({ workflow, input }) => {
       this.noCells();
@@ -1936,7 +1940,7 @@ export class Daemon {
       clearTimeout(timer);
       timer = setTimeout(() => this.hub.reload(), 300);
     };
-    for (const dir of [layout.agentsDir, layout.templatesDir, layout.imagesDir]) {
+    for (const dir of [layout.agentsDir, layout.templatesDir, layout.imagesDir, layout.rolesDir]) {
       if (!existsSync(dir)) continue;
       try {
         this.watchers.push(
