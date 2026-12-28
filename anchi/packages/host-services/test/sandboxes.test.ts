@@ -212,6 +212,40 @@ describe('sandbox registrations', () => {
     expect(proxy.listSandboxes().map((s) => s.task)).toEqual(['dev', 'review']);
   });
 
+  it('sends nothing with AWS credentials that ended, and says which task needs them', async () => {
+    credentials.importAws({
+      access_key_id: 'ASIAIOSFODNN7EXAMPLE',
+      secret_access_key: 'x'.repeat(40),
+      session_token: 's'.repeat(20),
+      region: 'us-west-2',
+      expires_at: Date.now() - 1,
+    });
+    const { socket } = await proxy.registerSandbox(spec('ops', { connectors: ['aws'] }));
+    const events: string[] = [];
+    approvals.watch((line) => events.push(line));
+    const answer = await via(
+      socket,
+      'sts.us-west-2.amazonaws.com',
+      '/?Action=GetCallerIdentity&Version=2011-06-15',
+      {
+        headers: {
+          authorization:
+            'AWS4-HMAC-SHA256 Credential=AKIAANCHIPLACEHOLDER/20261227/us-west-2/sts/aws4_request, SignedHeaders=host, Signature=00',
+          'x-amz-date': '20261227T000000Z',
+        },
+      },
+    );
+    expect(answer).toMatchObject({ status: 502 });
+    expect(answer.body).toContain('AWS_LOGIN_EXPIRED');
+    expect(seen).toEqual([]);
+    expect(events.map((e) => JSON.parse(e) as object)).toContainEqual({
+      type: 'unavailable',
+      task: 'ops',
+      connector: 'aws',
+      code: 'AWS_LOGIN_EXPIRED',
+    });
+  });
+
   it('injects the login of its own runtime only', async () => {
     const exp = Math.floor(Date.now() / 1000) + 3600;
     credentials.importCodex(codexToken(exp), 'acct-1');

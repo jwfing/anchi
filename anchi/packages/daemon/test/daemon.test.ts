@@ -999,8 +999,41 @@ describe('daemon tasks', () => {
       region: 'us-west-2',
     });
     const before = transport.imported.length;
+    // The CLI still has the same ones: nothing to import.
+    await daemon.refreshAws();
+    expect(transport.imported.length).toBe(before);
+    const renewed = JSON.parse(hostAnswers['aws configure export-credentials']) as object;
+    hostAnswers['aws configure export-credentials'] = JSON.stringify({
+      ...renewed,
+      Expiration: new Date(Date.now() + 20 * 60_000).toISOString(),
+    });
     await daemon.refreshAws();
     expect(transport.imported.length).toBe(before + 1);
+    // The service cannot be asked for a moment: the connection stays.
+    hostAnswers['aws configure export-credentials'] = JSON.stringify({
+      ...renewed,
+      Expiration: new Date(Date.now() + 30 * 60_000).toISOString(),
+    });
+    transport.rejectCredential = true;
+    await daemon.refreshAws(Date.now() + 16 * 60_000);
+    transport.rejectCredential = false;
+    expect(transport.imported.length).toBe(before + 2);
+    expect(transport.vault.aws).toBeDefined();
+    // The login ends: said once, with the command for this kind of profile, and tried again.
+    delete hostAnswers['aws configure export-credentials'];
+    hostCalls = [];
+    const later = Date.now() + 29 * 60_000;
+    await daemon.refreshAws(later);
+    await daemon.refreshAws(later);
+    expect(hostCalls.filter((c) => c.includes('export-credentials')).length).toBe(2);
+    expect(hostCalls.filter((c) => c.includes('login_session')).length).toBe(1);
+    expect(JSON.parse(readFileSync(join(root, 'data/connectors.json'), 'utf8')).aws.login).toBe(
+      'aws login --profile dev-sso',
+    );
+    // Good for 30 minutes: the CLI is not asked.
+    hostCalls = [];
+    await daemon.refreshAws();
+    expect(hostCalls).toEqual([]);
     // Keys entered by hand end the profile refresh.
     await client.call('connectors.set', {
       id: 'aws',

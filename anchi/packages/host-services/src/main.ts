@@ -176,7 +176,9 @@ export class HostServices {
             token: _token,
             ...value
           } = r as Extract<ControlRequest, { op: 'credentials.importAws' }>;
-          return this.guarded(() => this.credentials.importAws(value));
+          const status = this.guarded(() => this.credentials.importAws(value));
+          this.proxy.forget('aws');
+          return status;
         },
         'services.rules': () => ({ rules: this.services.rules() }),
         'services.setMode': (r) => {

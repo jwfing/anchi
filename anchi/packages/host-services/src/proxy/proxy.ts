@@ -261,8 +261,9 @@ export class HostProxy {
     // Its own runtime's credential only, and only while there is one.
     const identifiers = this.deps.credentials.runtimeIdentifiers(spec.runtime);
     if ((spec.connectors as string[]).includes('aws')) {
-      const { region } = this.deps.credentials.egressCredential('aws');
-      if (typeof region === 'string') identifiers.aws_region = region;
+      // Not whether the credentials still work: they may be renewed while the sandbox runs.
+      const region = this.deps.credentials.awsRegion();
+      if (region) identifiers.aws_region = region;
     }
     const grants = new Set<string>([...spec.connectors, spec.runtime]);
     const name = randomBytes(6).toString('hex');
@@ -762,6 +763,13 @@ export class HostProxy {
       entry.decision = 'missing-credential';
       entry.reason = String((err as Error).message).slice(0, 100);
       audit.row(entry);
+      if (rule.grant === 'aws' && principal.sandbox)
+        this.deps.approvals.broadcast({
+          type: 'unavailable',
+          task: principal.task,
+          connector: 'aws',
+          code: entry.reason as string,
+        });
       return { refusal: plain(502, `credential unavailable (${(err as Error).message})`) };
     }
     let fresh: Headers;

@@ -94,7 +94,7 @@ export class CredentialStore {
       const connected = this.vault.exists(AWS_FILE);
       return {
         connected,
-        reauth_required: false,
+        reauth_required: connected && this.awsExpired(),
         account: connected
           ? this.label(AWS_FILE, (v) => {
               const id = String(v.access_key_id ?? '');
@@ -145,6 +145,7 @@ export class CredentialStore {
     secret_access_key: string;
     session_token?: string;
     region: string;
+    expires_at?: number;
   }): ConnectorStatus {
     const {
       access_key_id: keyId,
@@ -167,6 +168,7 @@ export class CredentialStore {
       imported_at: Date.now() / 1000,
     };
     if (session !== undefined) stored.session_token = session;
+    if (value.expires_at !== undefined) stored.expires_at = value.expires_at;
     this.vault.write(AWS_FILE, stored);
     return this.connectorStatus('aws');
   }
@@ -311,11 +313,24 @@ export class CredentialStore {
     return String(this.vault.read(file).token);
   }
 
+  awsRegion(): string | null {
+    const { region } = this.vault.read(AWS_FILE);
+    return typeof region === 'string' ? region : null;
+  }
+
+  private awsExpired(): boolean {
+    if (!this.vault.unlocked) return false;
+    const { expires_at: until } = this.vault.read(AWS_FILE);
+    return typeof until === 'number' && until <= Date.now();
+  }
+
   /** Credential the proxy injects for one connector; secrets only, no labels. */
   egressCredential(connector: string): Record<string, unknown> {
     const file = EGRESS_CONNECTORS[connector];
     if (!file) throw new ControlError('UNKNOWN_CONNECTOR');
     const value = this.vault.read(file);
+    if (typeof value.expires_at === 'number' && value.expires_at <= Date.now())
+      throw new ControlError('AWS_LOGIN_EXPIRED');
     const keys =
       connector === 'aws'
         ? ['access_key_id', 'secret_access_key', 'session_token', 'region']

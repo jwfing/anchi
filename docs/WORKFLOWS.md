@@ -99,6 +99,10 @@ states:
 
 `{{ … }}` holds an expression over `vars`, `limits` and, after work, `result`: comparison, `&&`, `||`, `!`, `??`, arithmetic and lists. A file is checked when it is loaded; an unknown name or state refuses it. A run keeps the version of the file it started with.
 
+## When a login ends
+
+A step with `aws` access needs a working AWS login on the computer the daemon runs on. When it has ended, the run stops as **needs-you** with the command to run, before the step starts or as soon as the proxy refuses a request of its task. Log in and leave it: within a minute the run goes on, an interrupted task in its own session with its files. Nothing is sent to AWS with expired credentials. A sandbox never needs a login of its own, wherever it runs.
+
 ## Access levels
 
 | Level     | The task may                                                                                                                         |

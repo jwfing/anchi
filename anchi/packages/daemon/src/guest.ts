@@ -426,14 +426,17 @@ export class Guest {
     ) as Record<string, { connected: boolean; account: string | null }>;
   }
 
-  async setConnector(secret: ConnectorSecret): Promise<void> {
+  /** `expiresAt`: when temporary AWS credentials end; only the host's services keep it. */
+  async setConnector(secret: ConnectorSecret, expiresAt?: number | null): Promise<void> {
     if (secret.id === 'aws') {
-      const value: Record<string, string> = {
+      const value: Record<string, string | number> = {
         access_key_id: secret.accessKeyId,
         secret_access_key: secret.secretAccessKey,
         region: secret.region,
       };
       if (secret.sessionToken) value.session_token = secret.sessionToken;
+      if (expiresAt && (this.transport as { placement?: string }).placement === 'host')
+        value.expires_at = expiresAt;
       parse(
         await this.transport.exec(
           ['/usr/bin/python3', `${SERVICES}/admin.py`, 'import-aws', 'aws'],
