@@ -5,7 +5,8 @@ import { ControlError, SERVICE_CONNECTORS, type ServiceConnector } from '../cont
 import type { CredentialStore } from '../credentials/store.ts';
 import type { Approvals } from '../proxy/approvals.ts';
 import type { Audit } from '../proxy/audit.ts';
-import { readBody, resolvePublic, upstreamRequest } from '../proxy/upstream.ts';
+import { resolvePublic } from '@anchi/protocol/address';
+import { readBody, upstreamRequest } from '../proxy/upstream.ts';
 import { WriteLedger } from './ledger.ts';
 import { runSlack, SLACK_HOST, type SlackCall, slackRequest, slackResult } from './slack.ts';
 

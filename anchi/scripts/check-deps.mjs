@@ -7,7 +7,7 @@ import { join } from 'node:path';
 const root = new URL('../packages/', import.meta.url).pathname;
 const RUNTIME = [/^@openai\/codex/, /^@anthropic-ai\//, /^@mariozechner\/pi/];
 const FORBIDDEN = {
-  protocol: [/^@anchi\/(?!protocol$)/, ...RUNTIME],
+  protocol: [/^@anchi\/(?!protocol(\/|$))/, ...RUNTIME],
   core: [/^@anchi\/(cell-runner|daemon|tui)$/, ...RUNTIME],
   daemon: [/^@anchi\/(cell-runner|tui)$/, ...RUNTIME],
   tui: [/^@anchi\/cell-runner$/, ...RUNTIME],
@@ -15,7 +15,7 @@ const FORBIDDEN = {
   'cell-runner': [/^@anchi\/(core|daemon|tui)$/],
   // The host placement's proxy and vault: a trusted process beside the daemon, on the
   // protocol package only, so it holds no path into cells, runtimes or the daemon's state.
-  'host-services': [/^@anchi\/(?!protocol$)/, ...RUNTIME],
+  'host-services': [/^@anchi\/(?!protocol(\/|$))/, ...RUNTIME],
 };
 
 function files(dir) {

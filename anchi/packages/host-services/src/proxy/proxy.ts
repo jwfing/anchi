@@ -1,3 +1,4 @@
+import { resolvePublic } from '@anchi/protocol/address';
 import {
   createServer as createHttpServer,
   type IncomingMessage,
@@ -49,7 +50,7 @@ import type { Approvals } from './approvals.ts';
 import type { Audit } from './audit.ts';
 import type { CertificateAuthority } from './ca.ts';
 import type { EgressSettings } from './settings.ts';
-import { readBody, resolvePublic, upstreamRequest } from './upstream.ts';
+import { readBody, upstreamRequest } from './upstream.ts';
 
 /** Bodies up to this size are read whole and decided with their contents; larger ones stream. */
 export const STREAM_THRESHOLD = 8 * 1024 * 1024;
@@ -434,6 +435,23 @@ export class HostProxy {
       return this.refuseConnect(socket, 403, `${host} is not in the egress list`);
     }
     const rule = findRule(host);
+    if ('anchi-direct' in req.headers) {
+      // From the relay beside a remote sandbox (cell-runner/src/direct.ts): may this connection
+      // skip this computer? Not to a host where a credential may be due, and not under an egress
+      // list: inside a tunnel another site could be named than the one that was allowed.
+      if (!principal.sandbox || principal.egress || port !== 443 || rule)
+        return this.refuseConnect(socket, 403, `${host} is reached through this proxy only`);
+      this.deps.audit.row({
+        event: 'tunnel',
+        route: 'direct',
+        host: host.slice(0, 200),
+        port,
+        decision: 'pass',
+        task: principal.task,
+        agent: principal.agent,
+      });
+      return void socket.end('HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n');
+    }
     if (principal.sandbox) {
       // Nothing of a sandbox leaves unread, so only what can be read is accepted.
       if (port !== 443)
@@ -572,10 +590,14 @@ export class HostProxy {
     for (const [k, v] of Object.entries(req.headers))
       if (v !== undefined) headers[k.toLowerCase()] = Array.isArray(v) ? v.join(', ') : v;
     delete headers['proxy-authorization'];
+    const direct = 'anchi-direct' in headers;
+    delete headers['anchi-direct'];
     const named = (headers.host ?? host).split(':')[0]!.toLowerCase().replace(/\.+$/, '');
     const consistent = named === host;
     const method = (req.method ?? 'GET').toUpperCase();
     const cleanPath = path.split('?', 1)[0]!;
+    if (direct && !(principal.sandbox && port === 443 && isGitFetch(method, host, path)))
+      return this.respond(res, plain(400, 'only a git fetch from github.com can go directly'));
     const length =
       headers['content-length'] === undefined ? null : Number(headers['content-length']);
     const chunkedPush =
@@ -616,8 +638,18 @@ export class HostProxy {
       body,
       consistent,
       streamed: false,
+      direct,
     });
     if ('refusal' in verdict) return this.respond(res, verdict.refusal);
+    if (direct) {
+      // The relay beside a remote sandbox carries it out (cell-runner/src/direct.ts), with a
+      // read-only token of its own; the credential added here goes nowhere.
+      res.writeHead(204, {
+        'anchi-credential': verdict.decision.action === 'inject' ? 'yes' : 'no',
+        connection: 'close',
+      });
+      return void res.end();
+    }
     await this.forward(principal, res, {
       host,
       port,
@@ -646,6 +678,7 @@ export class HostProxy {
       consistent: boolean;
       streamed: boolean;
       push?: boolean;
+      direct?: boolean;
     },
   ): Promise<
     | { refusal: Refusal }
@@ -669,6 +702,7 @@ export class HostProxy {
       rule: d.rule?.name ?? null,
       op: d.op,
       decision: d.reason === null ? d.action : `${d.action}:${d.reason}`,
+      ...(r.direct ? { route: 'direct' } : {}),
     };
     if (entry.client_cred === 'other' && !principal.ownCredentials)
       this.alertCredential(principal, entry);
@@ -1182,6 +1216,18 @@ export class HostProxy {
 }
 
 const RUNTIME_GRANTS: ReadonlySet<string> = new Set(SANDBOX_RUNTIMES);
+
+/** What cell-runner/src/direct.ts takes for a fetch; nothing here depends on it having looked. */
+function isGitFetch(method: string, host: string, path: string): boolean {
+  const kind = /^\/[\w.-]+\/[\w.-]+\/(info\/refs\?service=git-upload-pack|git-upload-pack)$/.exec(
+    path,
+  )?.[1];
+  return (
+    host === 'github.com' &&
+    kind !== undefined &&
+    method === (kind === 'git-upload-pack' ? 'POST' : 'GET')
+  );
+}
 
 function plain(status: number, text: string): Refusal {
   return {

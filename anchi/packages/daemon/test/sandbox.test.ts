@@ -800,7 +800,7 @@ it('downloads in ranges, goes on where a part broke off, and copes without range
 });
 
 describe('the instabox backend', () => {
-  function fake(token: object) {
+  function fake(token: object, secrets: object[] = []) {
     const dir = mkdtempSync(join(tmpdir(), 'anchi-ibx-'));
     const script = (name: string, body: string) => {
       writeFileSync(join(dir, name), `#!/bin/sh\necho "${name} $*" >> '${dir}/log'\n${body}\n`);
@@ -809,7 +809,7 @@ describe('the instabox backend', () => {
     };
     const bin = script(
       'instabox',
-      `case "$1" in ssh-token) echo '${JSON.stringify(token)}';; rm) exit 4;; esac`,
+      `case "$1" in ssh-token) echo '${JSON.stringify(token)}';; secrets) echo '${JSON.stringify({ items: secrets })}';; rm) exit 4;; esac`,
     );
     const backend = new InstaboxBackend(join(dir, 'conf'), bin, script('ssh', 'cat >/dev/null'));
     return { dir, backend, log: () => readFileSync(join(dir, 'log'), 'utf8') };
@@ -818,7 +818,7 @@ describe('the instabox backend', () => {
 
   it('keeps the SSH token out of process arguments and gives the box no secrets', async () => {
     const { dir, backend, log } = fake(access);
-    await backend.create('dev', []);
+    await backend.create('dev', [], cell);
     expect(log()).toContain('--secrets none --no-vault');
     expect(log()).toContain('--delete-after 24h');
     expect(log()).not.toContain(access.token);
@@ -827,6 +827,32 @@ describe('the instabox backend', () => {
     expect(statSync(file).mode & 0o777).toBe(0o600);
     await backend.destroy('dev');
     expect(existsSync(file)).toBe(false);
+  });
+
+  it('selects the read-only GitHub token only for GitHub agents, and only a safe one', async () => {
+    const secret = { name: 'ANCHI_GITHUB_READ', delivery: 'proxy', hosts: ['github.com'] };
+    const selected = async (stored: object, connectors: string[]) => {
+      const { backend, log } = fake(access, [stored]);
+      await backend.create('dev', [], { ...cell, connectors });
+      return /--secrets (\S+)/.exec(log())![1];
+    };
+    expect(await selected(secret, ['github'])).toBe('ANCHI_GITHUB_READ');
+    expect(await selected(secret, ['linear'])).toBe('none');
+    expect(await selected({ ...secret, delivery: 'direct' }, ['github'])).toBe('none');
+    expect(await selected({ ...secret, hosts: ['*'] }, ['github'])).toBe('none');
+    expect(await selected({ ...secret, hosts: ['github.com', 'x.example'] }, ['github'])).toBe(
+      'none',
+    );
+    expect(await selected({ ...secret, name: 'OTHER' }, ['github'])).toBe('none');
+  });
+
+  it('runs the relay on the box, not in the container', async () => {
+    const { backend, log } = fake(access);
+    const child = backend.relay('dev', ['slack']);
+    child.stdin.end();
+    await new Promise((resolve) => child.on('close', resolve));
+    expect(log()).toContain('ANCHI_DIRECT=.');
+    expect(log()).not.toContain('docker exec');
   });
 
   it('quotes what it runs in the container', async () => {
@@ -839,6 +865,6 @@ describe('the instabox backend', () => {
 
   it('refuses SSH access that would add configuration', async () => {
     const { backend } = fake({ ...access, host: 'x\nProxyCommand id' });
-    await expect(backend.create('dev', [])).rejects.toThrow('SANDBOX_CREATE_FAILED');
+    await expect(backend.create('dev', [], cell)).rejects.toThrow('SANDBOX_CREATE_FAILED');
   });
 });

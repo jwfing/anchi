@@ -19,6 +19,15 @@ daemon (daemon/src/egress-relay.ts) → the proxy listener of this sandbox only
 
 The sandbox end is untrusted. It can open connections to that one listener, at most 128 at once; any other stream is refused, and a protocol error ends the channel. When the channel ends, every connection closes and the socket is removed. The proxy identifies the sandbox by the listener, never by what the sandbox says.
 
+### Traffic that skips the daemon's computer
+
+On instabox the relay runs on the VM, outside the container, so it can use the VM's network where no credential is due (cell-runner/src/direct.ts). It asks the proxy first, over the relay, with an `anchi-direct` header on the request the proxy would otherwise carry:
+
+- `CONNECT host:443`: 204 when the sandbox has no egress list and no rule names the host. The relay resolves the host, refuses an address that is not public, and passes bytes.
+- A git fetch from `github.com`: git's TLS ends in the relay, with a certificate made on the VM that only this container trusts. 204 when the proxy would forward the fetch, with `anchi-credential: yes` when it would add the GitHub credential. Only then does the relay add instabox's placeholder for the read-only token.
+
+Any other answer, a failure or a GitHub answer other than 200 sends the same request through the proxy. The question gives an agent that asks it itself nothing: the answer is a 204, and an audit row.
+
 ## Live result
 
 Host placement proxy code on a Mac, an unprivileged `node:22` container without network on a temporary cloud machine:
@@ -61,8 +70,13 @@ Live result with a Codex agent through the daemon: 76 s and about 110 s from not
 
 A Codex agent in `sbx` did the same work, and continued it after a crash from a sandbox that had stopped meanwhile. Starts took 15 s, but twice over four minutes: each `sbx` command then waited 21 s before it reached its own daemon. That came and went, and the cause is not known.
 
+### Direct traffic
+
+Live result (2026-12-27) on an instabox VM: a full clone of a private repository of about 180 MB took 20 s, where the line through the Mac carried 0.27 MB/s; a public one took 3 s and an npm install of 17 packages 5 s. A push still came through the Mac, link-local and Docker addresses were refused, and the container saw neither the placeholder nor a way to change the relay's directory.
+
 ## What is missing
 
+- The home of an instabox task is still saved to, scanned on and restored from the daemon's computer. With a large clone in it that takes longer than the ten minutes allowed on a slow line, and the task cannot be continued.
 - Cancelling a task while its sandbox is set up takes effect after the step under way; for instabox, creating the VM and building its image is one step of about a minute.
 - The connector services (Slack, Notion, Google) do not run in the host services, custom images are refused, and so are polling triggers.
 - The remote sandbox builds its image every time.

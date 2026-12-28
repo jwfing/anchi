@@ -3,6 +3,7 @@ import { connect as http2Connect, constants } from 'node:http2';
 import { createServer, type Server, type Socket } from 'node:net';
 import { dirname, join } from 'node:path';
 import type { Duplex } from 'node:stream';
+import { type DirectOptions, directTraffic } from './direct.ts';
 
 /**
  * Sandbox end of the egress relay. A sandbox on another machine has no route to the host's
@@ -10,7 +11,8 @@ import type { Duplex } from 'node:stream';
  * socket a cell expects and carries every connection to it as one HTTP/2 stream over that
  * stdio; the host end (daemon/src/egress-relay.ts) connects each stream to the proxy.
  *
- * It holds no credential and decides nothing. When the channel ends the sockets go with it, so
+ * It holds no credential and decides nothing; with `direct`, what the proxy allowed to skip it goes
+ * straight out (direct.ts). When the channel ends the sockets go with it, so
  * a container whose only way out is this directory has none left.
  */
 
@@ -31,6 +33,7 @@ export async function startSandboxRelay(
   channel: Duplex,
   dir: string,
   services: readonly string[] = [],
+  direct?: DirectOptions,
 ): Promise<SandboxRelay> {
   const paths = new Map([
     [RELAY_PROXY, join(dir, 'proxy.sock')],
@@ -51,8 +54,6 @@ export async function startSandboxRelay(
   const sockets = new Set<Socket>();
   // Half-open: a client that finished sending still reads its answer.
   const carry = (target: string) => (socket: Socket) => {
-    sockets.add(socket);
-    socket.on('close', () => sockets.delete(socket));
     socket.on('error', () => {});
     if (session.closed || session.destroyed) return void socket.destroy();
     const stream = session.request({ ':method': 'POST', ':path': target });
@@ -70,8 +71,21 @@ export async function startSandboxRelay(
     });
     socket.pipe(stream).pipe(socket);
   };
+  const carryProxy = carry(RELAY_PROXY);
+  const sort =
+    direct &&
+    directTraffic(
+      direct,
+      () => session.request({ ':method': 'POST', ':path': RELAY_PROXY }),
+      carryProxy,
+    );
   const servers = [...paths.keys()].map((target): Server =>
-    createServer({ allowHalfOpen: true }, carry(target)),
+    createServer({ allowHalfOpen: true }, (socket) => {
+      sockets.add(socket);
+      socket.on('close', () => sockets.delete(socket));
+      if (sort && target === RELAY_PROXY) sort(socket);
+      else carry(target)(socket);
+    }),
   );
   const closed = new Promise<void>((resolve) => {
     session.on('error', () => session.destroy());

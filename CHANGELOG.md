@@ -19,6 +19,7 @@ Follows the Keep a Changelog structure. The version comes from `anchi/package.js
 
 ### Changed
 
+- instabox task sandboxes use the VM's own network where no credential is due: public hosts such as npm (for agents without an `egress` list), and `git clone` and `git fetch` from GitHub, private repositories included once you store a read-only token (`instabox secrets set ANCHI_GITHUB_READ --host github.com`). Your computer still allows and audits each one. Before, every byte crossed your own line twice ([Host placement](docs/HOST_PLACEMENT.md#agents-in-task-sandboxes)).
 - The desktop app's agent list shows the agents with work under way and the one that is open. **Show all** lists the rest, those of machines that are off included.
 - The host placement is the default: a daemon started without `ANCHI_GUEST` runs Anchi's proxy, vault and approvals on this computer for your own `claude` and `codex` sessions. A remote server stays `ANCHI_GUEST=local` (set by `scripts/server-install.sh`), where agent tasks run in cells. `anchi setup prepare` and `anchi setup install` no longer take `--cpus` and `--memory`; `anchi setup start` (the `vm-start` step) starts the host placement's services; the TUI's Runtimes screen shows **Guest** for a remote server and **Services** for the host placement; `make verify-vm` is now `make verify-guest` and runs on the server itself; `scripts/up.sh` and `scripts/install-anchi.sh` install the guest onto the machine they run on and refuse elsewhere. `SetupStatus.placement` is `local` or `host`.
 

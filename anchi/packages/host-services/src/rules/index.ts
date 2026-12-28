@@ -1,4 +1,4 @@
-export * from './address.ts';
+export * from '@anchi/protocol/address';
 export * from './apply.ts';
 export * from './decide.ts';
 export * from './egress.ts';

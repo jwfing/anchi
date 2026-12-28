@@ -2,10 +2,12 @@ import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { collect, type ExecResult, GuestError, NAME } from './guest.ts';
-import type { SandboxBackend } from './sandbox.ts';
+import type { SandboxBackend, SandboxCell } from './sandbox.ts';
 import { type Tool, type ToolArch, TOOLS_DIR } from './sandbox-tools.ts';
 
 const CONTAINER = 'anchi-cell';
+/** The user's instabox Secret with a read-only GitHub token, for fetching private repositories. */
+const READ_SECRET = 'ANCHI_GITHUB_READ';
 const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
 /** The packages of a cell's base image (guest/anchi-build-base.sh), without Go and Rust. */
@@ -22,7 +24,7 @@ function setupScript(tools: Tool[]): string {
     (t) => `curl -fsSL --retry 3 -o ~/anchi-tools/${t.name} ${quote(t.url)} & pids="$pids $!"`,
   );
   return `set -eu
-mkdir -p ~/anchi-tools
+mkdir -p ~/anchi-tools ~/anchi-run
 pids=""
 ${downloads.join('\n')}
 docker build -q -t anchi-base - >/dev/null <<'DOCKERFILE'
@@ -30,13 +32,29 @@ ${DOCKERFILE}DOCKERFILE
 for p in $pids; do wait $p; done
 docker run -d --init --name ${CONTAINER} --network none --cap-drop ALL \\
   --security-opt no-new-privileges --pids-limit 4096 \\
-  -v ~/anchi-tools:${TOOLS_DIR}:ro anchi-base sleep infinity >/dev/null
+  -v ~/anchi-tools:${TOOLS_DIR}:ro -v ~/anchi-run:/run/anchi:ro anchi-base sleep infinity >/dev/null
 `;
 }
 
 /**
+ * The relay's own copy of what it runs, out of the agent's reach, and a certificate for github.com
+ * whose key stays on the box and which nothing but this container trusts.
+ */
+const RELAY_SETUP = `set -eu
+umask 077
+mkdir -p ~/anchi-relay && cd ~/anchi-relay
+docker cp -q ${CONTAINER}:/opt/anchi/relay.mjs relay.mjs
+docker cp -q ${CONTAINER}:/opt/node/bin/node node
+docker cp -q ${CONTAINER}:/etc/ssl/certs/ca-certificates.crt ca.pem
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 \\
+  -subj '/CN=github.com' -addext 'subjectAltName=DNS:github.com' -keyout key.pem -out cert.pem 2>/dev/null
+docker exec -i --privileged -u root ${CONTAINER} sh -c '{ echo; cat; } >>/etc/ssl/certs/ca-certificates.crt' <cert.pem
+`;
+
+/**
  * An instabox VM per task. The VM has a network, so the agent runs in a container on it that has
- * none and no capabilities; the VM itself holds none of the user's secrets. The SSH token is in a
+ * none and no capabilities; the VM itself holds none of the user's secrets, at most instabox's
+ * placeholder for a read-only GitHub token, used by the relay beside the container. The SSH token is in a
  * file only the user can read, never in a process's arguments, and ends with the box.
  */
 export class InstaboxBackend implements SandboxBackend {
@@ -70,12 +88,31 @@ export class InstaboxBackend implements SandboxBackend {
     if (r.code !== 0) throw new GuestError('INSTABOX_UNAVAILABLE', 'run `instabox login`');
   }
 
-  async create(id: string, tools: Tool[]): Promise<void> {
+  /**
+   * Whether the user stored a token for fetching. One the box could read, or send anywhere but
+   * GitHub, is not used: fetching through this computer is only slower.
+   */
+  private async hasReadSecret(): Promise<boolean> {
+    try {
+      const r = await this.run(['secrets', 'ls', '--json']);
+      const { items } = JSON.parse(r.stdout) as {
+        items: { name: string; delivery: string; hosts: string[] }[];
+      };
+      return items.some(
+        (s) => s.name === READ_SECRET && s.delivery === 'proxy' && s.hosts.join() === 'github.com',
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  async create(id: string, tools: Tool[], cell: SandboxCell): Promise<void> {
     const name = this.name_(id);
+    const read = cell.connectors.includes('github') && (await this.hasReadSecret());
     const created = await this.run(
       [
         ...['create', '--name', name, '--template', 'agent-browser', '--json'],
-        ...['--secrets', 'none', '--no-vault', '--meta', 'anchi=task'],
+        ...['--secrets', read ? READ_SECRET : 'none', '--no-vault', '--meta', 'anchi=task'],
         // Waiting for the model looks idle. The box deletes itself if this computer never does.
         ...['--auto-suspend', '0', '--delete-after', '24h', '--ready-timeout', '5m'],
       ],
@@ -88,6 +125,17 @@ export class InstaboxBackend implements SandboxBackend {
     const child = this.remote(id, 'bash -s');
     const r = await collect(child, setupScript(tools), 8 * 60_000);
     if (r.code !== 0) throw new GuestError('SANDBOX_CREATE_FAILED', r.stderr.trim().slice(-300));
+  }
+
+  async installed(id: string): Promise<void> {
+    const r = await collect(this.remote(id, 'bash -s'), RELAY_SETUP, 60_000);
+    if (r.code !== 0) throw new GuestError('SANDBOX_INSTALL_FAILED', r.stderr.trim().slice(-300));
+  }
+
+  /** A login shell: instabox puts the placeholder and its proxy's CA in that environment. */
+  relay(id: string, services: string[]): ChildProcessWithoutNullStreams {
+    const line = `cd ~/anchi-relay && ANCHI_DIRECT=. exec ./node relay.mjs "$HOME/anchi-run" ${services.map(quote).join(' ')}`;
+    return this.remote(id, `bash -lc ${quote(line)}`);
   }
 
   private writeConfig(id: string, result: ExecResult): void {
