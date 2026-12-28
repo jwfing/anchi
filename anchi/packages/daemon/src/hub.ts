@@ -22,7 +22,14 @@ import {
   roleAgent,
   SOCIAL_CONNECTORS,
 } from '@anchi/core';
-import type { AgentStatus, AgentSummary, RoleInfo, RuntimeEvent, TaskRow } from '@anchi/protocol';
+import type {
+  AgentStatus,
+  AgentSummary,
+  RoleInfo,
+  RuntimeEvent,
+  TaskRow,
+  TaskSandbox,
+} from '@anchi/protocol';
 import { CellSession } from './cell.ts';
 import type { SkillStore } from './skills.ts';
 import { type SpawnRequest, ToolDispatcher } from './tools.ts';
@@ -1370,6 +1377,19 @@ export class Hub extends EventEmitter<HubEvents> {
   keepsFiles(taskId: string): boolean {
     const agent = this.agentFor(this.getTask(taskId));
     return agent.keepFiles || agent.step?.role?.keepFiles === true;
+  }
+
+  /** Where a task runs and what becomes of its files, or null where it has no sandbox here. */
+  sandboxOf(taskId: string): TaskSandbox | null {
+    const task = this.getTask(taskId);
+    const files = this.opts.files?.();
+    // A mirror and a team task run on another machine, which knows about their files.
+    if (!files || task.peer?.kind === 'mirror' || task.execution) return null;
+    return {
+      place: files.remote(task.id, task.agentId) ? 'remote' : 'local',
+      keepsFiles: this.keepsFiles(task.id),
+      emptied: !!task.resumeId && !this.cells.has(task.id) && !files.saved(task.id),
+    };
   }
 
   /** What a task that goes on in an empty sandbox is told before `text`. */

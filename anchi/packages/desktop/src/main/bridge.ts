@@ -57,6 +57,7 @@ export const DESKTOP_METHODS: ReadonlySet<MethodName> = new Set<MethodName>([
   'tasks.list',
   'tasks.search',
   'tasks.tree',
+  'tasks.sandbox',
   'tasks.get',
   'tasks.delete',
   'tasks.send',

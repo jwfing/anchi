@@ -45,6 +45,8 @@ export interface AnchiApi {
   onUpdate(listener: (update: ReleaseUpdate | null) => void): () => void;
   /** Copies the fixed local upgrade command, never arbitrary renderer-provided text. */
   copyUpdateCommand(): Promise<void>;
+  /** Copies the command that renews the AWS login of a machine. */
+  copyAwsLogin(server: string): Promise<void>;
   /** Whether the local daemon starts at login. */
   loginStartup(): Promise<boolean>;
   /** Installs or removes the login item after a native dialog; returns the resulting state. */

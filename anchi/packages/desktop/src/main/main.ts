@@ -35,7 +35,7 @@ import { bootstrapServer, ServerSetup } from './server-setup.ts';
 import { switchLoginStartup } from './startup.ts';
 import { ReleaseUpdates } from './updates.ts';
 import { LOCAL_UPGRADE, REMOTE_UPGRADE, runScript, ServerUpgrade } from './upgrade.ts';
-import type { DaemonStatus, PeerDirectory } from '@anchi/protocol';
+import type { DaemonStatus, PeerDirectory, SetupStatus } from '@anchi/protocol';
 import type { ServerState } from '../shared.ts';
 
 // Embedded by the build: the desktop's version is independent of the connected daemon.
@@ -423,6 +423,19 @@ ipcMain.handle('anchi:setLoginStartup', (event, on: unknown) => {
 ipcMain.handle('anchi:copyUpdateCommand', (event) => {
   fromApp(event);
   clipboard.writeText('anchi update');
+});
+/** The window names only the machine: the command that is copied comes from its daemon. */
+ipcMain.handle('anchi:copyAwsLogin', async (event, server: unknown) => {
+  fromApp(event);
+  const status = (await connections.call(
+    server,
+    'setup.status',
+    undefined,
+    confirm,
+  )) as SetupStatus;
+  const command = status.connectors.find((c) => c.id === 'aws')?.loginEnded?.command;
+  if (!command) throw new Error('the AWS login is back');
+  clipboard.writeText(sanitizeLine(command));
 });
 
 function createWindow() {

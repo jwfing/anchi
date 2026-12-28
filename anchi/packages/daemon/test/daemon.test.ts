@@ -1069,7 +1069,20 @@ describe('daemon tasks', () => {
     expect(JSON.parse(readFileSync(join(root, 'data/connectors.json'), 'utf8')).aws.login).toBe(
       'aws login --profile dev-sso',
     );
-    // Good for 30 minutes: the CLI is not asked.
+    // Clients are told, with the command, until the login is back.
+    const aws = async () =>
+      (await client.call('setup.status')).connectors.find((c) => c.id === 'aws');
+    expect((await aws())?.loginEnded).toEqual({
+      profile: 'dev-sso',
+      command: 'aws login --profile dev-sso',
+    });
+    hostAnswers['aws configure export-credentials'] = JSON.stringify({
+      ...renewed,
+      Expiration: new Date(Date.now() + 40 * 60_000).toISOString(),
+    });
+    await daemon.refreshAws(later);
+    expect(await aws()).not.toHaveProperty('loginEnded');
+    // Good for 40 minutes: the CLI is not asked.
     hostCalls = [];
     await daemon.refreshAws();
     expect(hostCalls).toEqual([]);
