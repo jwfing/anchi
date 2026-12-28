@@ -339,11 +339,7 @@ export async function confirmation(
   }
   if (call.method === 'builder.apply') {
     const proposal = (await read('builder.proposal', call.params)) as BuilderProposal;
-    const {
-      execution,
-      delegates = [],
-      roles = [],
-    } = parseYamlAs(proposal.agentYaml, agentLayerSchema);
+    const { delegates = [], roles = [] } = parseYamlAs(proposal.agentYaml, agentLayerSchema);
     let delegation = '';
     const now =
       proposal.kind === 'create' || !(delegates.length || roles.length)
@@ -365,19 +361,13 @@ export async function confirmation(
       });
       delegation += `${delegation ? '\n\n' : ''}Allow @${proposal.agentId} to make task agents from these roles, with up to each role's access:\n\n${reach.join('\n')}`;
     }
-    if (!execution)
-      return delegation
-        ? {
-            message: `Grant delegation to @${proposal.agentId}?`,
-            detail: delegation,
-            button: 'Grant delegation',
-          }
-        : undefined;
-    return {
-      message: `Run @${proposal.agentId} on ${execution.server}?`,
-      detail: `This member uses @${execution.agent} on ${execution.server}, including that profile's runtime, connectors and security policy. Its credentials stay on that node. Tasks and approval content are returned to this team.${delegation ? `\n\n${delegation}` : ''}`,
-      button: 'Use execution node',
-    };
+    return delegation
+      ? {
+          message: `Grant delegation to @${proposal.agentId}?`,
+          detail: delegation,
+          button: 'Grant delegation',
+        }
+      : undefined;
   }
   if (call.method === 'agents.update') {
     const p = call.params as { agentId?: unknown; patch?: AgentPatch; apply?: unknown };

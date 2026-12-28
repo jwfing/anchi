@@ -16,7 +16,6 @@ Agents are YAML files in `~/.anchi/agents/<id>.yaml`. The file name is the id: 1
 |---|---|---|
 | `name`, `description` | id, none | Shown in the TUI |
 | `runtime` | required | `codex`, `claude-code` or `hermes` |
-| `execution` | none (this daemon) | `{server: saved-alias, agent: existing-node-agent}`. Plain validated ids only; `local` and `builder` are refused as remote targets. The target profile must execute locally on that node. Its runtime, prompt, image, skills, credentials and policy apply; the coordinator's runtime field remains required by the file schema but does not select execution. The wrapper owns name, description, team delegates, triggers and `maxTasks`. |
 | `model`, `effort` | runtime default | Passed to the runtime |
 | `prompt` | `{mode: append, text: ''}` | `text` or `file` (relative to the declaring file). `replace` replaces the runtime's base instructions (Codex's `instructions`, Claude Code's preset system prompt); Hermes keeps its own system prompt and the text becomes its persona (`SOUL.md`) in both modes |
 | `connectors` | `[]` | `github`, `aws`, `linear`, `posthog`, `sentry`, `firecrawl`, `figma`, `discord`: the proxy injects credentials only for these. `gmail`, `drive`, `notion`, `slack`, `x`, `reddit`: reached through per-cell bridge sockets at `/run/anchi/connectors/<id>/api.sock`, which name the agent to the service |
@@ -67,6 +66,7 @@ JSON-RPC over `~/.anchi/run/daemon.sock` (mode 0600). Newline-delimited JSON fra
   - `setup.run` runs one setup step at a time: `vm-start`, `install`, `vault-init` or `vault-unlock`. On a remote server `install` is `scripts/up.sh`, then `scripts/install-anchi.sh`, then the base image build, run on the server itself, and `vm-start` does not apply (the server is always running). On the host placement `install` and `vm-start` run no command: the daemon starts its services process after them. The vault steps run `scripts/vault.mjs`, a separate short process the daemon starts with its own Node and core dumps off, never the daemon itself. Output lines arrive as `setup` notifications;
   - `connectors.importGh` imports the token of the host `gh` CLI; `connectors.awsProfile` imports the temporary credentials of a host AWS profile and keeps them refreshed (the profile name is kept in `~/.anchi/data/connectors.json`, no secret);
   - `connectors.set` carries a secret. The daemon writes it to the guest administration command's stdin and never stores or logs it. It then verifies the connector, records the account it reports, and removes a credential the service refuses.
+  - `sandboxes.settings({})` returns where tasks run (`SandboxSettingsInfo`), and `sandboxes.update({cloud: 'instabox' | null, taskAgents: 'local' | 'remote'})` writes `sandboxes` in `settings.yaml`, every other line of which stays, and applies it without a restart. `remote` without a provider, unknown fields and a file that is not valid YAML are refused; both methods with `HOST_PLACEMENT_ONLY` where `ANCHI_GUEST=local`.
   - `setup.status.placement` names where the guest is: `local` (a remote server) or `host` (no guest; [docs/HOST_PLACEMENT.md](../HOST_PLACEMENT.md), the default). Older daemons omit it.
   - `host.status`, `host.enable` and `host.disable` (`{}` only; refused with `HOST_PLACEMENT_ONLY` on a daemon that runs on a remote server) report and manage the host placement: `HostStatus` carries `installed` (scripts/host-install.sh ran), `running` (the proxy and the auth service are up), `enabled` (the settings and shims are written), `port`, `ask`, `shimDir`, `shimOnPath`, `caBundle`, the two settings files with whether Anchi manages them and Claude Code's `excludedCommands`, `python`, `missing` and the `connectors` the proxy injects for. `host.enable` needs the proxy running (`HOST_NOT_RUNNING`), refuses a Claude Code `sandbox` block or a Codex `default_permissions`, `permissions.anchi` or `network_proxy` Anchi did not write (`CLAUDE_SETTINGS_HAS_SANDBOX`, `CODEX_CONFIG_CONFLICT`) before writing anything, records what it changed in `~/.anchi/host/managed.json`, and registers the host principal with the proxy again; the desktop app confirms it in a system dialog that names the files. On a host placement `tasks.create`, `tasks.send` and `tasks.retry` are refused (`HOST_PLACEMENT`), and triggers do not run.
 - **Phase 2:**
@@ -79,61 +79,16 @@ JSON-RPC over `~/.anchi/run/daemon.sock` (mode 0600). Newline-delimited JSON fra
 
 Every string in a runtime event is agent-originated. Clients must strip control characters and escape sequences before display.
 
-## Desktop ⇄ multiple daemons
+## Desktop ⇄ daemon
 
-The desktop main process holds an independent connection for `local` and each saved remote
-target. The preload's `call(server, method, params)` and `onNotify(server, name, params)`
-include the canonical target; `connections` / `onConnections` expose per-machine status.
-`setServer` selects a machine without closing any others. `connectServer(target, connected)`
-connects or disconnects one registered machine. These are desktop IPC operations; daemon RPCs
-and the single-server TUI/CLI contract are unchanged.
-
-Renderer models are keyed first by machine, then by daemon-local agent, task, approval or
-proposal id. Every view receives a call function bound to its machine. Configuration forms
-remount on a machine or connection-state change. Main-process confirmations name and pin the
-machine's connection; a disconnected, removed or replaced connection refuses the final write.
-Folder picking remains local-only; Google client imports target the originally selected daemon.
-Listing an agent does not create a coordinator member or change its delegation grants.
-
-## Coordinator ⇄ execution daemon
-
-This uses the existing owner-authenticated SSH/instabox bridge, with the coordinator as client.
-The bounded schemas are in `protocol/src/team.ts`. No execution RPC is exposed as a cell tool
-or through the desktop renderer. Public `team.nodes` lists aliases on the coordinator;
-`team.preview {agentId, execution}` reads the selected profile and creates a reviewable,
-create-only builder proposal. The CLI exposes `team nodes` and `team add`; the desktop builder
-uses the same preview/apply flow. TUI builder proposals accept `execution` and settings show
-it read-only. `AgentSummary.execution`, `TaskRow.execution` and `AgentSettings.fixed.execution`
-identify the location. `Inventory.servers` supplies the builder's saved aliases.
-
-| RPC | Input and result |
-|---|---|
-| `team.describe` | `{agent}` → stable 128-bit node id, agent id, name, description, runtime, delegates, connectors and skills; refuses the builder or another remote wrapper |
-| `team.run` | `{origin: {coordinator, task, agent, chain}, agent, turn, text}` → `null`. Coordinator UUID + source task id + monotonic turn deduplicate dispatch, with a digest to refuse different payloads for the same turn. A job maps to one node task across follow-ups. |
-| `team.poll` | `{coordinator, task, afterSeq}` → task state/result/runtime, an ordered bounded event page, pending team calls, complete pending approval actions for this job only |
-| `team.reply` | `{coordinator, task, request, outcome}` → `null`; outcome is `{kind: 'result', value}` or `{kind: 'error', message}`. A request belongs to the current job turn; conflicting duplicate replies are refused. |
-| `team.cancel` | `{coordinator, task, turn}` → `null`; durable cancellation through that turn, including before dispatch. Later explicit turns have new numbers. |
-| `team.approve` | `{coordinator, task, id, allow}` → `null`; only an approval of the job's node task can be decided. The node retains and enforces the policy digest. |
-
-Imported tasks have `TaskRow.teamOrigin`. Their base/delegation tools are relayed; connector
-approval notifications remain node-local. The coordinator reconstructs task identity from
-its persisted job, validates the tool schema and current member grant, and enforces the
-normal depth/children/tree-turn/cycle/child-ownership checks. The node independently validates
-its profile's grant. `anchi_whoami` returns the logical member and source task id. Discovery
-returns the intersection of grants. No remote call can choose its parent, transport or policy.
-
-SQLite `team_state` holds the node id, pinned outbound jobs and event cursors, worker job maps,
-dispatch receipts, pending tool calls and tool outcomes. Delegate/send effects and their
-receipts commit in the same transaction, so a reconnect or coordinator restart cannot repeat
-the mutation. Job state stores pending cancellation. Worker session ids never become source
-resume ids. On restart, the coordinator resumes active outbound jobs; a worker restart fails
-interrupted cells as before. Task deletion removes content-bearing team records on that
-daemon; minimal worker receipts remain to prevent delayed replay. Polling delivers stored
-events, not token deltas, and reports retention gaps. Quota and raw egress audit remain local.
+The desktop main process holds one connection, to the daemon's socket on this computer. The
+preload's `call(method, params)` and `onNotify` go through it. Configuration forms remount when
+its state changes. Main-process confirmations pin the connection that was reviewed; one that was
+replaced meanwhile refuses the final write.
 
 ## (2) Daemon ⇄ guest administration
 
-The daemon runs only fixed commands, `sudo -n <command>`, inside the guest on a [remote server](../REMOTE_SERVER.md) (`ANCHI_GUEST=local`). The client reaches a remote daemon's socket through `anchi-bridge` over SSH; the protocol is the same. Secrets travel on stdin only, never in arguments. Every command prints one JSON object, or `{"error": CODE}` with a non-zero exit.
+The daemon runs only fixed commands, `sudo -n <command>`, inside the guest on a [remote server](../REMOTE_SERVER.md) (`ANCHI_GUEST=local`). Secrets travel on stdin only, never in arguments. Every command prints one JSON object, or `{"error": CODE}` with a non-zero exit.
 
 On the [host placement](../HOST_PLACEMENT.md) (`ANCHI_GUEST=host`, the default) no command runs: the daemon's `HostTransport` answers the same fixed commands by asking the services process (`@anchi/host-services`, started by the daemon with `--root ~/.anchi/host`) over its control socket, `~/.anchi/host/state/run/control.sock` (0600 in a 0700 directory) with the token in `control.token` beside it in every request. One JSON line per request, validated with a strict schema before any handler: `version`, `list`, `quota`, `register` (`{connectors, ask, high_risk_disabled, egress, listen_port}`; the one host principal, and the loopback listener the sessions use), `unregister`, `settings.set`, `approvals.watch` (a stream of the Python proxy's lines), `approvals.decide`, `verify`, `vault.status|unlock|lock` (the key as base64, from `scripts/vault.mjs` through the services' CLI on stdin), and `credentials.status|import|importAws|remove|setAccount`. `anchi-cell egress-settings|register|unregister|approvals|verify|version|list|reap|quota` and `admin.py status|import-token|import-aws|disconnect|set-account`, `vault_admin.py status` map onto those; `codex_admin.py`, `claude_admin.py` and `hermes_admin.py` answer `status` as not configured (sessions keep the user's own logins); image commands answer as built; every other command is refused with `HOST_PLACEMENT`. Errors are the services' codes (`CALLER_DENIED`, `BAD_REQUEST`, `UNKNOWN_OP`, `VAULT_LOCKED`, `BAD_TOKEN_FORMAT`, `PORT_IN_USE`, …). The socket also has `sandbox.register`, `sandbox.unregister`, `sandbox.scan` and `runtimes.*` for [task sandboxes](../HOST_PLACEMENT.md#agents-in-task-sandboxes) (`sandboxes: sbx | instabox | {default, agents}` in `settings.yaml`). With them on, `HostTransport` answers `anchi-cell start`, `list`, `reap`, `stop`, `scan`, `skills set`, `purge-agent` and `audit` through `SandboxCells`; `start` returns a process-like handle with the runner's protocol, and prints `{"error": "CODE:detail"}` when the sandbox could not be made. Images are not built.
 
@@ -210,57 +165,3 @@ The runner truncates tool output to 16 KiB and other text to 64 KiB before sendi
 
 Closing the runner's stdin ends the runner and therefore the cell. The daemon does this after the idle timeout and on cancellation of the task.
 
-
-## Peer daemons
-
-`peers.configure`, `peers.identity`, `peers.directory`, `peers.admit` and `peers.remove` are owner
-socket RPCs. They are never callable from task cells or the peer listener. The desktop validates
-their parameters and requires native confirmation for listener configuration, enrollment and
-revocation; the CLI provides `team network`, `team peers`, `team join` and `team revoke`.
-
-`peers.ts` defines the strict, bounded wire schemas. `delegateRefSchema` permits a local agent id
-or `<node32hex>/<agent-id>/<generation16hex>`. Agent `delegates`, builder inventory and all
-editors use that union. `Inventory.peerAgents` supplies display labels and liveness; global ids
-remain the authority. `AgentSummary.node` identifies a direct owner, while `AgentSummary.peer`
-identifies a discovered entry. `agents.list` includes both; `tasks.create` accepts either id.
-
-The peer listener uses TLS 1.3 with self-signed P-256 certificates and pins the enrolled public
-key in both directions before reading application frames. Keys are generated on first setup
-with OpenSSL, under `~/.anchi/peers/identity/` (directory 0700, private key 0600). The persistent SQLite
-node id and certificate identify one daemon. Certificates expire after ten years; there is no
-automatic certificate rotation. Do not clone a live daemon's database and private identity.
-
-`peer.sync` exchanges bounded, owner-signed whole catalog snapshots and revocations. Each owner
-increments its revision on a local catalog change. Receivers accept only newer valid snapshots
-for the pinned identity. Revocations dominate snapshots and are retained. A trusted member can
-introduce another signed member; this is an owner trust domain, not Byzantine consensus.
-The initial implementation exchanges rotating batches of signed snapshots every three seconds,
-up to 32 nodes and 200 agents per node. Each signed catalog is bounded to 2 MB; publication
-truncates descriptions to 500 characters and skill names to the first 50 entries. Liveness is a current authenticated link, not a guarantee the runtime is ready.
-
-Only `peer.sync`, `task.run`, `task.poll`, `task.cancel` and `task.approve` are accepted on the
-peer socket. `task.run` carries a stable request id, root and parent task refs, target generation,
-global lineage, disjoint turn budget, turn number and text. The authenticated caller must own
-the immediate parent/penultimate lineage entry. An owner-submitted root has a null parent,
-a one-agent lineage, and the request/root id on its submitting daemon. Cells cannot choose
-origin, lineage, budget, endpoints or credentials.
-
-Each parent stores a mirror task and outbox in SQLite; each recipient atomically stores its
-execution task and per-turn digest receipt before the queued cell can run. Retries of dispatch
-are idempotent. Reusing a request with changed content, changing the target/ancestry/budget,
-skipping a turn, selecting a stale generation or supplying a cyclic lineage is refused.
-`TaskRow.peer` distinguishes `execution` from `mirror`; `observed` descendant mirrors are read-only.
-Runtime session identifiers do not cross the peer transport. Results and events are bounded
-and paginated. Mirror event writes and cursor advancement share a transaction. Descendant rows
-are read-only snapshots; the full transcript and raw audit remain on each executor.
-
-`task.cancel` persists a per-turn tombstone even before dispatch. Pending cancellations retry
-until the peer answers. `task.approve` first resolves the authenticated caller's job and checks
-the approval belongs to its subtree; each hop repeats the check and the executor rechecks the
-policy digest. Revocation neither rolls back external writes nor proves running cells stopped.
-
-A tree starts with 60 integer turn credits. Each executing turn consumes one; each child is
-allocated a disjoint range of up to ten (half of the parent's remaining credits, at least one).
-This bounds total work without a coordinator even through partitions. Reservations are not
-reclaimed. Both local children and remote children inherit lineage and ranges. Legacy
-`execution:` wrappers cannot be mixed into a peer-budgeted branch.

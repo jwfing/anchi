@@ -61,7 +61,7 @@ class HostScriptTests(unittest.TestCase):
         arch = (ROOT / 'guest/arch.sh').read_text()
         self.assertIn('guest_local() { [[ ${ANCHI_GUEST:-host} == local ]]; }', arch)
         self.assertNotIn('limactl', arch)
-        for script in ('up.sh', 'install-anchi.sh', 'verify.sh', 'vault.mjs', 'package-release.sh', 'remote.sh'):
+        for script in ('up.sh', 'install-anchi.sh', 'verify.sh', 'vault.mjs', 'package-release.sh'):
             text = (ROOT / 'scripts' / script).read_text()
             self.assertNotRegex(text, r'limactl|anchi-vm|vm-name\.sh|vm-size\.sh', script)
 

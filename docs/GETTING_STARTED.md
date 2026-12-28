@@ -7,7 +7,7 @@ Anchi runs in one of two placements:
 | Host placement (the default on your computer) | Your macOS or Linux machine, no VM | Anchi's egress proxy, vault and approvals for your own `claude` and `codex` sessions, under their runtimes' own sandboxes | [Host placement](HOST_PLACEMENT.md) |
 | Remote server | A Linux server (Debian or Ubuntu, for example an instabox VM) that is the guest | The agent team: agents in disposable task cells, triggers, delegation and teams | [Remote server](REMOTE_SERVER.md) |
 
-On your computer, the daemon starts as the host placement unless `ANCHI_GUEST=local` is set; agent tasks are refused there and need a remote server. This page covers installing Anchi on your computer, preparing the host placement and reaching a remote server from it.
+On your computer, the daemon starts as the host placement unless `ANCHI_GUEST=local` is set; agent tasks need [task sandboxes](HOST_PLACEMENT.md#agents-in-task-sandboxes) there. This page covers installing Anchi on your computer, preparing the host placement and reaching a remote server from it.
 
 | Host | Status |
 |---|---|

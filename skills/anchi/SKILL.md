@@ -1,11 +1,11 @@
 ---
 name: anchi
-description: Operate Anchi, a secured agent team on a remote server and a credential proxy for your own sessions on your computer — set up its guest and vault, connect runtimes (Codex, Claude Code, Hermes) and accounts, define agents in YAML, run tasks, delegation, triggers, skills, egress limits, approvals, audit and usage, from the `anchi` CLI or TUI. Use when the user mentions Anchi or 安栖, wants to create or change an Anchi agent, give one a task, see what an agent accessed, handle a held write, or fix an Anchi setup.
+description: Operate Anchi, a secured agent team in task sandboxes and a credential proxy for your own sessions — set up its services and vault, connect runtimes (Codex, Claude Code, Hermes) and accounts, define agents in YAML, run tasks, delegation, triggers, skills, egress limits, approvals, audit and usage, from the `anchi` CLI or TUI. Use when the user mentions Anchi or 安栖, wants to create or change an Anchi agent, give one a task, see what an agent accessed, handle a held write, or fix an Anchi setup.
 ---
 
 # Using Anchi
 
-Anchi runs a team of agents (Codex, Claude Code or Hermes) on a remote Linux server the user chose with `anchi server <name>`. Each task runs in a disposable cell on that server. Agents never hold credentials: an egress proxy on the server injects GitHub, AWS, Linear, PostHog, Sentry, Firecrawl, Figma, Discord and model credentials on the way out, and trusted services there act for agents on Gmail, Drive, Notion, Slack, X and Reddit. On the user's own computer the daemon is the host placement: no agents, but the same proxy and vault for the user's own `claude` and `codex` sessions (`anchi host status|enable|disable`). Each agent reaches only the connectors, hosts, directories, skills and delegates in its YAML file.
+Anchi runs a team of agents (Codex, Claude Code or Hermes) from the user's computer. Each task runs in a disposable sandbox, on this computer or in the cloud (`anchi sandboxes`). Agents never hold credentials: an egress proxy on this computer injects GitHub, AWS, Linear, PostHog, Sentry, Firecrawl, Figma, Discord and model credentials on the way out, and a trusted service acts for agents on Slack. Anchi can also run as a whole on a Linux server (`ANCHI_GUEST=local`), where tasks run in cells and Gmail, Drive, Notion, X, Reddit and Hermes work too. The same proxy and vault serve the user's own `claude` and `codex` sessions (`anchi host status|enable|disable`). Each agent reaches only the connectors, hosts, directories, skills and delegates in its YAML file.
 
 Two front ends talk to one background daemon: the full-screen TUI (`anchi`) for people, and the CLI (`anchi <command>`) for scripts and agents. From a source checkout the CLI is `scripts/anchi`.
 
@@ -35,7 +35,7 @@ curl -fsSL https://anchi.elseward.xyz/install.sh | sh    # macOS (Apple Silicon)
 anchi                                                      # opens Getting started in the TUI
 ```
 
-Prerequisites: this computer needs only the `openssl` command line (the host placement); a remote server needs Debian or Ubuntu with Python 3.11+ and passwordless sudo, set up with `scripts/remote.sh` or from the desktop app's Machines. Getting started prepares the environment and selected runtime after one confirmation, automatically connects available local Codex and Claude Code logins, then reviews a starter named `dev`. The CLI equivalent for preparation is:
+Prerequisites: this computer needs only the `openssl` command line (the host placement); Anchi on a Linux server needs Debian or Ubuntu with Python 3.11+ and passwordless sudo (`docs/REMOTE_SERVER.md`). Getting started prepares the environment and selected runtime after one confirmation, automatically connects available local Codex and Claude Code logins, then reviews a starter named `dev`. The CLI equivalent for preparation is:
 
 ```bash
 anchi setup prepare                   # detected login; --runtime overrides it

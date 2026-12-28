@@ -58,15 +58,6 @@ const sidebar = (
 describe('the agent list', () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it('leaves out agents of other machines, which cannot be opened here', () => {
-    const peer = { node: 'a'.repeat(32), agent: 'dev', machine: 'box', online: true };
-    const model = reduce(EMPTY_MODEL, {
-      type: 'agents',
-      agents: [agent, { ...agent, id: 'far', peer }],
-    });
-    expect(model.agents.map((a) => a.id)).toEqual(['dev']);
-  });
-
   const list = (model: Partial<Model>, view: View = { kind: 'usage' }, showAll = false) =>
     renderToStaticMarkup(
       <TeamList

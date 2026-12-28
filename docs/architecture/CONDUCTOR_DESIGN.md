@@ -110,7 +110,7 @@ The daemon stays on the user's computer. Conductors and sub-conductors run in lo
 | Agent files           | keep working. One can be turned into a role or a conductor                                                         |
 | Templates (`extends`) | unchanged; they only share settings between files                                                                  |
 | Agent builder         | makes conductors and roles                                                                                         |
-| `delegates`           | stays for existing agents and peer teams                                                                           |
+| `delegates`           | stays for existing agents                                                                                          |
 | YAML workflows        | stay for unattended work in a fixed order; not extended. Access levels, results and pull request checks are shared |
 | Triggers              | open a job at a conductor                                                                                          |
 | Desktop's agent list  | conductors, jobs with their task agents, roles in settings                                                         |

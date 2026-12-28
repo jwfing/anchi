@@ -58,8 +58,8 @@ describe('inventory', () => {
     expect(checkReferences(agent, inv)).toEqual({
       errors: [],
       warnings: [
-        'gmail works on a remote server only: its tasks fail here',
-        'runtime hermes works on a remote server only: its tasks fail here',
+        'gmail does not work in task sandboxes: its tasks fail here',
+        'runtime hermes does not work in task sandboxes: its tasks fail here',
       ],
     });
   });

@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { delegateRefSchema, executionSchema } from '@anchi/protocol';
 import { parseCron } from '../cron.ts';
 
 export const idSchema = z
@@ -163,7 +162,6 @@ export const runtimeImage = (runtime: string) => `${RUNTIME_IMAGE_PREFIX}${runti
 export const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,99}$/;
 
 export const agentLayerSchema = z.strictObject({
-  execution: executionSchema.optional(),
   id: idSchema.optional(),
   name: z.string().max(100).optional(),
   description: z.string().max(500).optional(),
@@ -186,7 +184,7 @@ export const agentLayerSchema = z.strictObject({
   network: z.literal('proxy').optional(),
   sandbox: sandboxSchema.optional(),
   /** Agents this agent may delegate tasks to. */
-  delegates: z.array(delegateRefSchema).max(50).optional(),
+  delegates: z.array(idSchema).max(50).optional(),
   /** Roles this agent may make task agents from, as their conductor. */
   roles: z.array(idSchema).max(50).optional(),
   triggers: z.array(triggerSchema).max(20).optional(),
@@ -225,7 +223,6 @@ export type AgentLayer = z.infer<typeof agentLayerSchema>;
 
 export const resolvedAgentSchema = z
   .strictObject({
-    execution: executionSchema.optional(),
     id: idSchema,
     name: z.string(),
     description: z.string().optional(),
@@ -243,7 +240,7 @@ export const resolvedAgentSchema = z
     image: idSchema.default(BASE_IMAGE),
     network: z.literal('proxy').default('proxy'),
     sandbox: sandboxSchema.default('cell'),
-    delegates: z.array(delegateRefSchema).default([]),
+    delegates: z.array(idSchema).default([]),
     roles: z.array(idSchema).default([]),
     triggers: z.array(triggerSchema).default([]),
     skills: z.array(idSchema).default([]),

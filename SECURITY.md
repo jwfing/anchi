@@ -36,40 +36,7 @@ written only inside `~/.anchi/roles`. The dialog identifies the source agent, re
 machine, and the pending write stays pinned to that connection. The daemon rejects unknown
 recipients, self-delegation, duplicate entries and stale reviewed files. Emptying an
 allowlist overrides inherited grants. A delegation grant does not change the recipient's
-connector approvals or approve a pending write; the coordinator and execution node still
-enforce their allowlists.
-
-## Cross-server teams
-
-A team coordinator may execute a logical member as an existing agent on a saved remote
-server. The coordinator and every execution node are trusted owner daemons. Connections use
-the existing SSH/instabox bridge to the owner's mode-0600 socket; there is no new listening
-service, and cells receive neither SSH credentials nor daemon access. Selecting an execution
-profile authorizes use of that profile's runtime, connectors and policy. The coordinator's
-wrapper does not override the node's approvals, egress or connector grants.
-
-An imported cell's Anchi calls are queued on its execution daemon and fetched by the
-coordinator. Both daemons validate the fixed team tool surface and delegation allowlist;
-the coordinator establishes task identity, verifies child ownership, rejects cycles, and
-applies the depth, child and turn budgets to the complete tree. Remote tools cannot name a
-server, forge their parent, change configuration or approve operations. Connector operations
-and their approval checks stay on the execution node. The coordinator shows the complete
-pending action, logical member, node and origin chain; a decision is scoped to that remote
-job and its pending approval, with the original policy digest enforced on the node.
-
-Dispatch and team tool effects have durable idempotency records. Reconnecting repeats the
-same dispatch, never a new turn; a cancellation tombstone also covers a dispatch that has
-not arrived. The remote node identity and transport target are pinned once dispatched, so
-replacing a node database fails the task instead of silently running it elsewhere. Restarting
-the execution daemon still interrupts its cells; writes are not automatically retried.
-These guarantees cover Anchi dispatch and delegation, not arbitrary external operations
-that an agent or a user chooses to repeat.
-
-Task input, events, results, approval content and usage cross the SSH connection and persist
-on the coordinator and execution node. Vaults, login files and runtime
-session ids are not copied. Deleting a task clears its queued tool content and coordinator
-state on that daemon; the other node retains its own history until separately deleted or
-expired. Worker receipts retain ids and hashes to refuse delayed duplicate dispatches.
+connector approvals or approve a pending write.
 
 ## Authorization modes
 
@@ -293,30 +260,3 @@ Host and server administrators can access trusted components. nspawn shares the 
 Use [GitHub private vulnerability reporting](https://github.com/jwfing/anchi/security/advisories/new) to send a report to the maintainer. The repository has no dedicated public security email or bug bounty program. Do not post real tokens, mail, credential-file contents or directly usable private attack material in public issues.
 
 Include the affected version, environment, minimal synthetic reproduction, expected boundary and observed behavior. Fixes involving approval, credential reads, process escape or egress bypass require regression coverage. See the [security foundation](docs/SECURITY_FOUNDATION.md) for deployment details.
-
-
-### Peer daemon trust
-
-Peer enrollment joins owner-controlled daemons into one trust domain. Every enrolled daemon
-may assign work, relay human approvals for its own task subtrees, introduce other signed members
-and propagate revocations. Only enroll machines whose owner and host you trust. Agent cells
-are outside that domain: they cannot enroll peers, choose transport endpoints, assert caller
-identity or make approval decisions. Every delegation hop still requires the source agent's
-allowlist and keeps the destination's local connector and approval policy.
-
-Peers authenticate over TLS 1.3 before RPC parsing. TLS validates certificates against the
-enrolled peer certificates only, and the client checks the destination's node name. Both ends
-also pin the peer's public key. Enrollment and revocation update the listener's trust store
-without interrupting other peers. Signed,
-versioned agent snapshots carry metadata only. Agent generations prevent a recreated name from
-inheriting an old cross-machine grant. The peer method allowlist excludes owner administration,
-vault access and arbitrary RPC forwarding. Private keys remain on each host with 0600 access;
-connector credentials, runtime sessions and audit logs are not synchronized.
-
-Task requests bind to the authenticated immediate parent, global lineage and reserved turn
-range. Durable receipts prevent dispatch replay from creating a second cell; cancellation
-records also cover requests not yet received. Approval routes bind to that caller's exact task
-subtree and the executor's current pending approval. Network partitions delay results, human
-decisions and cancellation; they do not authorize retries of external writes or expand access.
-Revocations propagate on reconnection and do not terminate work already executing on an isolated
-or removed member. See [Equal peer teams](docs/REMOTE_SERVER.md#equal-peer-teams).

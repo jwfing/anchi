@@ -1131,11 +1131,6 @@ export function App({
   /** Opens the settings panel of an agent, or of a pending builder proposal. */
   const openSettings = (target: { agentId: string } | { proposalId: string; agentId: string }) => {
     const proposalId = 'proposalId' in target ? target.proposalId : undefined;
-    const peer = agents.find((a) => a.id === target.agentId)?.peer;
-    if (!proposalId && peer)
-      return say(
-        `Open ${sanitizeLine(peer.machine)} directly to edit @${peer.agent}; its settings belong to that machine.`,
-      );
     setModal({
       kind: 'settings',
       agentId: target.agentId,
@@ -1165,8 +1160,6 @@ export function App({
 
   /** Asks to delete an agent, listing everything that goes and what stays. */
   const openDelete = (id: string) => {
-    const peer = agents.find((a) => a.id === id)?.peer;
-    if (peer) return say(`Open ${sanitizeLine(peer.machine)} directly to delete @${peer.agent}.`);
     setModal({ kind: 'deleteAgent', agentId: id, preview: null, input: '' });
     void client
       .call('agents.deletePreview', { agentId: id })
@@ -2458,9 +2451,9 @@ export function App({
   }
 
   const header = detail
-    ? `${detail.id} · @${detail.agentId} · ${detail.status}${detail.execution ? ` · on ${detail.execution.server}/@${detail.execution.agent}` : ''}${detail.parentId ? ` · delegated by ${detail.parentId}` : ''}${detail.trigger !== 'user' && detail.trigger !== 'delegation' ? ` · ${detail.trigger}` : ''}`
+    ? `${detail.id} · @${detail.agentId} · ${detail.status}${detail.parentId ? ` · delegated by ${detail.parentId}` : ''}${detail.trigger !== 'user' && detail.trigger !== 'delegation' ? ` · ${detail.trigger}` : ''}`
     : agent
-      ? `@${agent.peer?.agent ?? agent.id} · ${sanitizeLine(agent.name)}  ${agent.execution ? `on ${agent.execution.server}/@${agent.execution.agent}` : `${agent.runtime ?? ''} · ${agent.connectors.join(', ') || 'no connectors'}`}${
+      ? `@${agent.id} · ${sanitizeLine(agent.name)}  ${agent.runtime ?? ''} · ${agent.connectors.join(', ') || 'no connectors'}${
           agent.triggers ? ` · ⏰ ${agent.triggers}` : ''
         }${agent.skills?.length ? ` · 🧩 ${agent.skills.join(', ')}` : ''}${chatMode ? (task ? ` · ${task.id} (${task.status})` : ' · new task') : ''}`
       : CONFIG_LABEL[current as ConfigItem];
@@ -2910,7 +2903,7 @@ function Sidebar(props: {
     return {
       glyph,
       color,
-      text: a?.peer ? `${a.peer.agent} · ${sanitizeLine(a.peer.machine)}` : key,
+      text: key,
     };
   };
   return (
@@ -3737,9 +3730,7 @@ function ModalView({
       </Box>,
       editing
         ? `${editing.error ? `✗ ${editing.error}` : `Type the ${editing.field}${editing.field === 'model' ? ' (empty: the runtime default)' : ''}`} · Enter keep · Esc undo`
-        : modal.data.fixed.execution
-          ? 'Execution profile is managed on the node · Esc close'
-          : `↑↓ choose · Space change · Enter ${modal.proposalId ? 'update the proposal' : 'review the change'}${modal.proposalId ? '' : ' · D delete the agent'} · Esc cancel`,
+        : `↑↓ choose · Space change · Enter ${modal.proposalId ? 'update the proposal' : 'review the change'}${modal.proposalId ? '' : ' · D delete the agent'} · Esc cancel`,
     );
   }
   if (modal.kind === 'deleteAgent') {

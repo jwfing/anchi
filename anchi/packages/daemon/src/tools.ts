@@ -1,4 +1,3 @@
-import { delegateRefSchema } from '@anchi/protocol';
 import {
   idSchema,
   PULL_REQUEST_REF,
@@ -18,8 +17,6 @@ import type { TaskStep } from './workflows.ts';
 export interface ToolContext {
   task: TaskRow;
   agent: ResolvedAgent & { step?: TaskStep };
-  requestKey?: string;
-  signal?: AbortSignal;
 }
 
 const spawnArgs = {
@@ -73,18 +70,12 @@ export type SpawnRequest = z.infer<typeof spawnRequest>;
 /** Services the tools use, provided by the hub. */
 export interface ToolHost {
   agents(): AgentSummary[];
-  delegate(
-    parent: TaskRow,
-    parentAgent: ResolvedAgent,
-    target: string,
-    text: string,
-    requestKey?: string,
-  ): TaskRow;
-  spawn(parent: TaskRow, agent: ResolvedAgent, request: SpawnRequest, requestKey?: string): TaskRow;
+  delegate(parent: TaskRow, parentAgent: ResolvedAgent, target: string, text: string): TaskRow;
+  spawn(parent: TaskRow, agent: ResolvedAgent, request: SpawnRequest): TaskRow;
   roles(agent: ResolvedAgent): Record<string, unknown>[];
   /** What the task handed in: null when nothing yet, undefined when nothing was asked for. */
   output(taskId: string): Record<string, unknown> | null | undefined;
-  sendTask(taskId: string, text: string, requestKey?: string): TaskRow;
+  sendTask(taskId: string, text: string): TaskRow;
   getTask(taskId: string): TaskRow;
   children(taskId: string): TaskRow[];
   wait(taskId: string): Promise<TaskRow>;
@@ -146,28 +137,18 @@ async function waitFor(
   t: TaskRow,
   wait: boolean,
   minutes: number,
-  signal?: AbortSignal,
 ) {
-  signal?.throwIfAborted();
   if (!wait) return { ...summary(host, t), note: 'started; use anchi_task_status to follow it' };
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<null>((r) => (timer = setTimeout(() => r(null), minutes * 60_000)));
   // The waiting turn holds its cell but does no work: the delegated task may take its place.
   const release = host.blocked(waiter.id);
-  let abort: (() => void) | undefined;
-  const interrupted = new Promise<never>((_, reject) => {
-    if (signal) {
-      abort = () => reject(new Error('coordinator stopped'));
-      signal.addEventListener('abort', abort, { once: true });
-    }
-  });
   let done: TaskRow | null;
   try {
-    done = await Promise.race([host.wait(t.id), timeout, interrupted]);
+    done = await Promise.race([host.wait(t.id), timeout]);
   } finally {
     release();
     clearTimeout(timer);
-    if (abort) signal?.removeEventListener('abort', abort);
   }
   if (done) return summary(host, done);
   return {
@@ -247,7 +228,7 @@ export const DELEGATION_TOOLS: AnchiTool[] = [
       'Give another agent a task (one of anchi_list_agents). It runs in its own cell with its own ' +
       'connectors. By default waits for its turn to finish and returns the result and links.',
     args: z.strictObject({
-      agent: delegateRefSchema,
+      agent: idSchema,
       task: z
         .string()
         .min(1)
@@ -260,10 +241,9 @@ export const DELEGATION_TOOLS: AnchiTool[] = [
       waitFor(
         host,
         ctx.task,
-        host.delegate(ctx.task, ctx.agent, a.agent, a.task, ctx.requestKey),
+        host.delegate(ctx.task, ctx.agent, a.agent, a.task),
         a.wait,
         a.timeout_minutes,
-        ctx.signal,
       ),
   }),
   tool({
@@ -281,14 +261,7 @@ export const DELEGATION_TOOLS: AnchiTool[] = [
     available: leads,
     run: async (ctx, a, host) => {
       ownChild(ctx, host, a.task);
-      return waitFor(
-        host,
-        ctx.task,
-        host.sendTask(a.task, a.message, ctx.requestKey),
-        a.wait,
-        a.timeout_minutes,
-        ctx.signal,
-      );
+      return waitFor(host, ctx.task, host.sendTask(a.task, a.message), a.wait, a.timeout_minutes);
     },
   }),
   tool({
@@ -324,14 +297,7 @@ export const ROLE_TOOLS: AnchiTool[] = [
     args: z.strictObject({ ...spawnArgs, ...waitArgs }),
     available: conducts,
     run: async (ctx, { wait, timeout_minutes, ...request }, host) =>
-      waitFor(
-        host,
-        ctx.task,
-        host.spawn(ctx.task, ctx.agent, request, ctx.requestKey),
-        wait,
-        timeout_minutes,
-        ctx.signal,
-      ),
+      waitFor(host, ctx.task, host.spawn(ctx.task, ctx.agent, request), wait, timeout_minutes),
   }),
 ];
 

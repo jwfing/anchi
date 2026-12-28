@@ -11,15 +11,8 @@ Anchi (安栖): a secured agent team
 
 Options:
   -V, --version                    output the version number
-  --server <target>                the server to use: local, a name from anchi
-                                   server ls, instabox:<machine> or
-                                   ssh:<[user@]host> (default: ANCHI_SERVER,
-                                   else the saved one, else local)
 
 Commands:
-  server [server]                  List the saved servers, * before the one in
-                                   use, or use one: local, a saved name,
-                                   instabox:<machine> or ssh:<[user@]host>
   update [options]                 Update this installation to the latest
                                    release
   tui                              Open the full-screen client (starts the
@@ -58,55 +51,11 @@ Commands:
   cancel <task>                    Cancel a running or queued task; its work and
                                    transcript are kept
   agents [options]                 List or manage agents
-  team                             Manage peer teams and legacy remote execution
-                                   members
   setup                            Runtime and connector setup
   host                             The host placement: Anchi without a VM, for
                                    your own claude and codex sessions
                                    (ANCHI_GUEST=host)
   daemon                           Manage the background daemon
-```
-
-### `anchi server`
-
-```text
-Usage: anchi server [options] [command] [server]
-
-List the saved servers, * before the one in use, or use one: local, a saved
-name, instabox:<machine> or ssh:<[user@]host>
-
-Commands:
-  ls                   List the saved servers, * before the one in use
-  add <name> <target>  Save a remote server under a short name:
-                       instabox:<machine> or ssh:<[user@]host>, any Debian or
-                       Ubuntu host SSH reaches with a key
-  rm <name>            Forget a saved server; local is used from then on if it
-                       was in use
-```
-
-#### `anchi server ls`
-
-```text
-Usage: anchi server ls [options]
-
-List the saved servers, * before the one in use
-```
-
-#### `anchi server add`
-
-```text
-Usage: anchi server add [options] <name> <target>
-
-Save a remote server under a short name: instabox:<machine> or
-ssh:<[user@]host>, any Debian or Ubuntu host SSH reaches with a key
-```
-
-#### `anchi server rm`
-
-```text
-Usage: anchi server rm [options] <name>
-
-Forget a saved server; local is used from then on if it was in use
 ```
 
 ### `anchi update`
@@ -513,95 +462,6 @@ Usage: anchi agents allow-host [options] <id> <host>
 Add one host to an agent's egress list (a host its cells were refused)
 ```
 
-### `anchi team`
-
-```text
-Usage: anchi team [options] [command]
-
-Manage peer teams and legacy remote execution members
-
-Commands:
-  network [options]        Configure this daemon’s mutually authenticated peer
-                           listener
-  peers [options]          Show the synchronized team directory
-  join [options] <server>  Pair with a configured machine through its owner
-                           connection; discover its team
-  revoke [options] <node>  Revoke a machine identity throughout the reachable
-                           team
-  nodes                    List execution nodes saved on the team coordinator
-  add [options] <id>       Add a team member using an existing agent on an
-                           execution node
-```
-
-#### `anchi team network`
-
-```text
-Usage: anchi team network [options]
-
-Configure this daemon’s mutually authenticated peer listener
-
-Options:
-  --label <label>  Machine name in the team directory
-  --address <url>  tls://host:port reachable from all team machines
-  --listen <host>  Local bind address (default: "0.0.0.0")
-  --port <port>    Local listening port (default: "9847")
-```
-
-#### `anchi team peers`
-
-```text
-Usage: anchi team peers [options]
-
-Show the synchronized team directory
-
-Options:
-  --json      Print nodes and global agent ids as JSON
-```
-
-#### `anchi team join`
-
-```text
-Usage: anchi team join [options] <server>
-
-Pair with a configured machine through its owner connection; discover its team
-
-Options:
-  -y, --yes   Trust the machine and its team without prompting
-```
-
-#### `anchi team revoke`
-
-```text
-Usage: anchi team revoke [options] <node>
-
-Revoke a machine identity throughout the reachable team
-
-Options:
-  -y, --yes   Revoke without prompting
-```
-
-#### `anchi team nodes`
-
-```text
-Usage: anchi team nodes [options]
-
-List execution nodes saved on the team coordinator
-```
-
-#### `anchi team add`
-
-```text
-Usage: anchi team add [options] <id>
-
-Add a team member using an existing agent on an execution node
-
-Options:
-  --node <name>  Saved server alias on the coordinator
-  --agent <id>   Existing agent id on that node
-  --preview      Review the member configuration without saving
-  -y, --yes      Save without an interactive prompt
-```
-
 ### `anchi setup`
 
 ```text
@@ -616,7 +476,7 @@ Commands:
   claude [options]                                Store a `claude setup-token` token or an Anthropic API key in the vault, or sign in to Claude in a browser (--sign-in)
   hermes [options]                                Store Hermes's OpenAI-compatible endpoint, API key and default model in the vault
   start                                           Start the guest's services (host placement: the proxy and the vault)
-  install [options]                               Install or update the services on a remote server and build the base image
+  install [options]                               Install or update the services of a Linux machine (ANCHI_GUEST=local) and build the base image
   vault <action>                                  init or unlock the vault with the key in ~/.config/anchi/vault.key
   connector [options] <id>                        Connect github, aws, linear, posthog, sentry, firecrawl, figma or discord (secrets are read without echo)
   disconnect [options] <id>                       Remove a connector or service credential from the vault (Google accounts are revoked too)
@@ -703,7 +563,8 @@ Start the guest's services (host placement: the proxy and the vault)
 ```text
 Usage: anchi setup install [options]
 
-Install or update the services on a remote server and build the base image
+Install or update the services of a Linux machine (ANCHI_GUEST=local) and build
+the base image
 
 Options:
   -y, --yes   do not ask for confirmation

@@ -1,4 +1,3 @@
-import type { PeerTasks } from './peer-tasks.ts';
 import { EventEmitter } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
@@ -36,8 +35,6 @@ import { type SpawnRequest, ToolDispatcher } from './tools.ts';
 import type { Guest } from './guest.ts';
 import { instructions, WORKDIR } from './prompt.ts';
 import type { Store } from './store.ts';
-import type { TeamCoordinator } from './team-coordinator.ts';
-import type { TeamWorker } from './team.ts';
 import type { SandboxPlace } from './sandbox-settings.ts';
 import { handIn, type TaskStep } from './workflows.ts';
 
@@ -138,9 +135,6 @@ const SHUTDOWN_SCAN_MS = 30_000;
 export const DELEGATION = { maxDepth: 3, maxChildren: 10, maxTreeTurns: 60 };
 
 export interface HubOptions {
-  peers?: () => PeerTasks;
-  team?: () => TeamCoordinator;
-  worker?: () => TeamWorker;
   layout: HomeLayout;
   store: Store;
   guest: Guest;
@@ -230,19 +224,18 @@ export class Hub extends EventEmitter<HubEvents> {
     super();
     this.log = opts.log ?? (() => {});
     this.tools = new ToolDispatcher({
-      agents: () => [...this.summaries(), ...(this.opts.peers?.()?.agents() ?? [])],
-      delegate: (parent, agent, target, text, key) =>
-        this.delegate(parent, agent, target, text, key),
-      spawn: (parent, agent, request, key) => this.spawn(parent, agent, request, key),
+      agents: () => this.summaries(),
+      delegate: (parent, agent, target, text) => this.delegate(parent, agent, target, text),
+      spawn: (parent, agent, request) => this.spawn(parent, agent, request),
       roles: (agent) => this.rolesOf(agent),
       output: (id) => {
         const step = this.opts.store.taskStep<TaskStep>(id);
         if (!step || !Object.keys(step.result).length) return undefined;
         return this.opts.store.taskResult(id) ?? null;
       },
-      sendTask: (id, text, key) => {
+      sendTask: (id, text) => {
         const step = this.opts.store.taskStep<TaskStep>(id);
-        return this.sendTask(id, text + handIn(step?.result ?? {}), key);
+        return this.sendTask(id, text + handIn(step?.result ?? {}));
       },
       getTask: (id) => this.getTask(id),
       children: (id) => this.children(id),
@@ -409,7 +402,6 @@ export class Hub extends EventEmitter<HubEvents> {
           ...(s.role ? { role: true } : {}),
           ...(remote.length ? { remoteTasks: remote } : {}),
           ...(kept.has(s.id) ? { kept: kept.get(s.id)! } : {}),
-          ...(s.agent?.execution ? { execution: s.agent.execution } : {}),
           name: s.agent?.name ?? s.id,
           description: s.agent?.description,
           runtime: s.agent?.runtime,
@@ -467,12 +459,9 @@ export class Hub extends EventEmitter<HubEvents> {
   // ── tasks ────────────────────────────────────────────────
 
   createTask(agentId: string, text: string, trigger = 'user', step?: TaskStep): TaskRow {
-    if (agentId.includes('/')) return this.opts.peers!().create(agentId, text);
     const state = this.state(agentId);
     if (!state.agent) throw new Error(`agent "${agentId}" has a config error: ${state.error}`);
     if (!text.trim()) throw new Error('empty task');
-    if (step && state.agent.execution)
-      throw new Error(`@${agentId} runs on another node, which cannot hold it to a step's access`);
     if (state.role) {
       if (!step)
         throw new Error(
@@ -482,33 +471,19 @@ export class Hub extends EventEmitter<HubEvents> {
       if (more) throw new Error(more);
     }
     state.used = true;
-    let task = this.opts.store.createTask({ agentId, trigger, title: text });
+    const task = this.opts.store.createTask({ agentId, trigger, title: text });
     if (step) this.opts.store.setTaskStep(task.id, step);
-    if (state.agent.execution) {
-      this.opts.store.setExecution(task.id, state.agent.execution);
-      task = this.getTask(task.id);
-    }
-    task = this.opts.peers?.()?.root(task) ?? task;
     this.emit('task', task);
     this.enqueue(state, { taskId: task.id, text });
     return task;
   }
 
-  sendTask(taskId: string, text: string, requestKey?: string): TaskRow {
+  sendTask(taskId: string, text: string): TaskRow {
     if (!text.trim()) throw new Error('empty task');
-    if (requestKey)
-      return this.opts.store.teamEffect(requestKey, ['send', taskId, text], () =>
-        this.sendTask(taskId, text),
-      );
     const task = this.getTask(taskId);
-    if (task.peer?.kind === 'mirror') return this.opts.peers!().send(task, text);
     const state = this.state(task.agentId);
     if (!state.agent) throw new Error(`agent "${task.agentId}" has a config error: ${state.error}`);
-    if (!task.execution && state.agent.execution)
-      throw new Error(
-        'This task ran locally; start a new task to use the member’s new execution node.',
-      );
-    const mismatch = task.execution ? undefined : this.runtimeMismatch(task, this.agentFor(task));
+    const mismatch = this.runtimeMismatch(task, this.agentFor(task));
     if (mismatch) throw new Error(mismatch);
     if (state.running.has(taskId) || state.queue.some((j) => j.taskId === taskId)) {
       throw new Error('this task already has a turn in progress');
@@ -533,20 +508,10 @@ export class Hub extends EventEmitter<HubEvents> {
    * target in `delegates`, and the target must not already work on an ancestor of this task:
    * that agent would wait for itself.
    */
-  delegate(
-    parent: TaskRow,
-    parentAgent: ResolvedAgent,
-    targetId: string,
-    text: string,
-    requestKey?: string,
-  ): TaskRow {
+  delegate(parent: TaskRow, parentAgent: ResolvedAgent, targetId: string, text: string): TaskRow {
     if (!parentAgent.delegates.includes(targetId)) {
       throw new Error(`@${parentAgent.id} may not delegate to @${targetId}; see list_agents`);
     }
-    if (requestKey)
-      return this.opts.store.teamEffect(requestKey, ['delegate', parent.id, targetId, text], () =>
-        this.delegate(parent, parentAgent, targetId, text),
-      );
     this.checkDelegation(parent);
     for (
       let t: TaskRow | undefined = parent;
@@ -557,7 +522,6 @@ export class Hub extends EventEmitter<HubEvents> {
         throw new Error(`@${targetId} is already working on a task above this one`);
       }
     }
-    if (targetId.includes('/')) return this.opts.peers!().delegate(parent, targetId, text);
     const state = this.state(targetId);
     if (!state.agent) throw new Error(`agent "${targetId}" has a config error: ${state.error}`);
     if (state.role) throw new Error(`${targetId} is a role; use anchi_spawn`);
@@ -619,21 +583,10 @@ export class Hub extends EventEmitter<HubEvents> {
    * Makes a task agent from a role for `parent`, its conductor. The conductor reads what others
    * wrote and may be misled, so nothing it asks for goes beyond the role's file.
    */
-  spawn(
-    parent: TaskRow,
-    conductor: ResolvedAgent,
-    request: SpawnRequest,
-    requestKey?: string,
-  ): TaskRow {
+  spawn(parent: TaskRow, conductor: ResolvedAgent, request: SpawnRequest): TaskRow {
     if (!conductor.roles.includes(request.role))
       throw new Error(
         `@${conductor.id} may not use the role ${request.role}; see anchi_list_roles`,
-      );
-    if (requestKey)
-      return this.opts.store.teamEffect(
-        requestKey,
-        ['spawn', parent.id, request.role, JSON.stringify(request)],
-        () => this.spawn(parent, conductor, request),
       );
     this.checkDelegation(parent);
     if (!this.isRole(request.role)) throw new Error(`there is no role ${request.role}`);
@@ -744,18 +697,13 @@ export class Hub extends EventEmitter<HubEvents> {
     if (!state.agent) throw new Error(`"${state.id}" has a config error: ${state.error}`);
     state.used = true;
     return this.opts.store.transaction(() => {
-      let task = this.opts.store.createTask({
+      const task = this.opts.store.createTask({
         agentId: state.id,
         trigger: 'delegation',
         title: text,
         parent,
       });
       if (step) this.opts.store.setTaskStep(task.id, step);
-      if (state.agent?.execution) {
-        this.opts.store.setExecution(task.id, state.agent.execution);
-        task = this.getTask(task.id);
-      }
-      task = this.opts.peers?.()?.localChild(parent, task) ?? task;
       this.emit('task', task);
       this.record(parent, { type: 'notice', text: `↳ ${note(task.id)}` });
       this.enqueue(state, { taskId: task.id, text });
@@ -779,12 +727,7 @@ export class Hub extends EventEmitter<HubEvents> {
     }
     if (!chain.length) return [];
     const root = chain[0]!.trigger === 'user' ? 'you' : chain[0]!.trigger;
-    const peer = chain[0]!.peer;
-    const imported =
-      peer?.kind === 'execution' && peer.parent
-        ? peer.lineage.slice(0, -1).map((ref) => `@${ref}`)
-        : (chain[0]!.teamOrigin?.chain ?? [root]);
-    return [...imported, ...chain.map((t) => `@${t.agentId} (${t.id})`)];
+    return [root, ...chain.map((t) => `@${t.agentId} (${t.id})`)];
   }
 
   /** A line from Anchi in a task's transcript (approvals, delegation). */
@@ -823,19 +766,12 @@ export class Hub extends EventEmitter<HubEvents> {
 
   cancelTask(taskId: string): void {
     const task = this.getTask(taskId);
-    if (task.peer?.kind === 'mirror') {
-      if (task.peer.observed) throw new Error('PEER_TASK_READ_ONLY');
-      this.opts.peers!().cancel(task);
-      return;
-    }
     // Delegated work goes with the task that asked for it.
     for (const child of this.opts.store.children(taskId)) {
-      if (child.peer?.kind === 'mirror' && child.peer.observed) continue;
       if (child.status === 'running' || child.status === 'queued') this.cancelTask(child.id);
     }
     // A task already finished keeps its result: cancelling it again is a no-op.
     if (task.status !== 'queued' && task.status !== 'running') return;
-    if (task.execution) this.opts.team?.().cancel(task.id);
     const state = this.states.get(task.agentId);
     if (state) {
       state.queue = state.queue.filter((j) => j.taskId !== taskId);
@@ -870,22 +806,10 @@ export class Hub extends EventEmitter<HubEvents> {
     const tasks = this.agentTaskTree(agentId);
     const ids = new Set(tasks.map((t) => t.id));
     const busy = tasks.filter((t) => t.status === 'running' || t.status === 'queued');
-    for (const t of busy)
-      if (!(t.peer?.kind === 'mirror' && t.peer.observed)) this.cancelTask(t.id);
+    for (const t of busy) this.cancelTask(t.id);
     const settle = (id: string) =>
       Promise.race([this.wait(id), new Promise((r) => setTimeout(r, 60_000).unref())]);
-    await Promise.all(
-      busy.filter((t) => !(t.peer?.kind === 'mirror' && t.peer.observed)).map((t) => settle(t.id)),
-    );
-    if (
-      busy.some(
-        (t) =>
-          t.peer?.kind === 'mirror' && ['queued', 'running'].includes(this.getTask(t.id).status),
-      )
-    )
-      throw new Error(
-        'Peer cancellation is still pending. Task records are retained; retry cleanup after the executor reconnects.',
-      );
+    await Promise.all(busy.map((t) => settle(t.id)));
     await Promise.all([...ids].map((id) => this.closeCell(id, `@${agentId} deleted`)));
     for (const t of tasks) {
       if (t.parentId && !ids.has(t.parentId)) {
@@ -905,7 +829,6 @@ export class Hub extends EventEmitter<HubEvents> {
    */
   retryTask(taskId: string, fresh = false): TaskRow {
     const task = this.getTask(taskId);
-    if (task.peer?.kind === 'mirror' && task.peer.observed) throw new Error('PEER_TASK_READ_ONLY');
     if (task.status !== 'failed' && task.status !== 'cancelled') {
       throw new Error(`${task.id} is ${task.status}; only failed or cancelled tasks are run again`);
     }
@@ -991,10 +914,7 @@ export class Hub extends EventEmitter<HubEvents> {
   record(task: TaskRow, event: RuntimeEvent): void {
     if (event.type === 'usage') {
       const agent = this.states.get(task.agentId)?.agent;
-      const runtime =
-        task.execution || agent?.execution
-          ? (this.getTask(task.id).runtime ?? 'unknown')
-          : (agent?.runtime ?? 'unknown');
+      const runtime = agent?.runtime ?? 'unknown';
       this.opts.store.recordUsage(
         {
           taskId: task.id,
@@ -1040,37 +960,6 @@ export class Hub extends EventEmitter<HubEvents> {
     let task = this.getTask(job.taskId);
     const agent = this.agentFor(task);
     if (!agent.step) state.agent = agent;
-    if (task.execution) {
-      const team = this.opts.team?.();
-      if (!team) return this.finish(task.id, 'failed', 'remote execution is not configured');
-      try {
-        if (!team.active(task.id)) {
-          if (task.depth > 0 && this.opts.store.treeTurns(task.rootId) >= DELEGATION.maxTreeTurns)
-            throw new Error('delegation tree turn limit reached');
-          this.opts.store.countTurn(task.id);
-          this.record(task, {
-            type: 'input',
-            text: job.text.slice(0, 64_000),
-            source: task.trigger === 'user' ? 'user' : 'task',
-          });
-        }
-        task = this.opts.store.setStatus(task.id, 'running');
-        this.emit('task', task);
-        const outcome = await team.run(task, agent, job.text, signal);
-        if (outcome.kind === 'finished') this.finish(task.id, outcome.status, outcome.result);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : 'remote execution failed';
-        this.record(task, { type: 'error', message: message.slice(0, 2000), fatal: true });
-        this.finish(task.id, 'failed', message);
-      }
-      return;
-    }
-    if (agent.execution)
-      return this.finish(
-        task.id,
-        'failed',
-        'The member moved to a remote node; start a new task there.',
-      );
     // The agent moved to another runtime while this turn sat in the queue (sendTask refuses
     // earlier): the old resumeId must not reach the new runtime.
     const mismatch = this.runtimeMismatch(task, agent);
@@ -1089,11 +978,6 @@ export class Hub extends EventEmitter<HubEvents> {
         'failed',
         `this task tree used its ${DELEGATION.maxTreeTurns} turns`,
       );
-    }
-    try {
-      this.opts.peers?.()?.consume(task);
-    } catch (error) {
-      return this.finish(task.id, 'failed', (error as Error).message);
     }
     this.opts.store.countTurn(task.id);
     task = this.opts.store.setStatus(task.id, 'running');
@@ -1348,8 +1232,6 @@ export class Hub extends EventEmitter<HubEvents> {
     // The cell belongs to this task; its tool calls act as this task's agent.
     session.toolHandler = (frame) => {
       const context = { task: this.getTask(task.id), agent: this.agentFor(this.getTask(task.id)) };
-      const relayed = this.opts.worker?.().relay(context.task, context.agent, frame);
-      if (relayed) return relayed.finally(this.block(task.id));
       return this.tools.call(context, frame.tool, frame.args);
     };
     const cell: LiveCell = { session, agentId: agent.id, key, lastUsed: Date.now() };
@@ -1383,8 +1265,7 @@ export class Hub extends EventEmitter<HubEvents> {
   sandboxOf(taskId: string): TaskSandbox | null {
     const task = this.getTask(taskId);
     const files = this.opts.files?.();
-    // A mirror and a team task run on another machine, which knows about their files.
-    if (!files || task.peer?.kind === 'mirror' || task.execution) return null;
+    if (!files) return null;
     return {
       place: files.remote(task.id, task.agentId) ? 'remote' : 'local',
       keepsFiles: this.keepsFiles(task.id),
@@ -1617,13 +1498,6 @@ export class Hub extends EventEmitter<HubEvents> {
   /** Marks tasks interrupted by a daemon restart as failed; their cells were reaped. */
   recoverInterrupted(): void {
     for (const task of this.opts.store.interrupted()) {
-      if (task.peer?.kind === 'mirror') continue;
-      const text = this.opts.team?.().resumeText(task.id);
-      if (text !== undefined) {
-        this.opts.store.setStatus(task.id, 'queued');
-        this.enqueue(this.state(task.agentId), { taskId: task.id, text });
-        continue;
-      }
       this.record(task, {
         type: 'error',
         message: 'The daemon stopped while this task was running; send a follow-up to continue.',

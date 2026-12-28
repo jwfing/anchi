@@ -21,7 +21,7 @@ What you get:
 - the audit log of what sessions reached, in `~/.anchi/host/audit.jsonl`;
 - no VM, no Python, no change to how you start a session.
 
-Agents, triggers, delegation and teams need a cell on a remote server, or [task sandboxes](#agents-in-task-sandboxes); without either, a host-placement daemon refuses `tasks.create` (`HOST_PLACEMENT`). The boundary is also weaker than a remote server's cells; read [Boundary](#boundary) before relying on it.
+Agents, triggers and delegation need a cell on a remote server, or [task sandboxes](#agents-in-task-sandboxes); without either, a host-placement daemon refuses `tasks.create` (`HOST_PLACEMENT`). The boundary is also weaker than a remote server's cells; read [Boundary](#boundary) before relying on it.
 
 ## Requirements
 
@@ -142,4 +142,4 @@ anchi daemon stop
 rm -rf ~/.anchi/host          # the proxy's CA, the audit log and the vault of this placement
 ```
 
-The daemon keeps running as the host placement with nothing enabled; to run agents, set up a [remote server](REMOTE_SERVER.md) or [task sandboxes](#agents-in-task-sandboxes).
+The daemon keeps running as the host placement with nothing enabled; to run agents, turn on [task sandboxes](#agents-in-task-sandboxes).

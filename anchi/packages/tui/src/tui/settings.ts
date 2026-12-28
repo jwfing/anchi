@@ -95,35 +95,12 @@ export function settingsRows(data: AgentSettings, state: SettingsState): Setting
       delegates.push({
         kind: 'delegate',
         id,
-        label: inv.peerAgents?.find((a) => a.id === id)
-          ? `@${id.split('/')[1]} · ${inv.peerAgents.find((a) => a.id === id)!.machine}`
-          : `@${id}`,
+        label: `@${id}`,
         mark: state.delegates.includes(id) ? '[x]' : '[ ]',
         note: inv.agents.includes(id) ? '' : 'missing agent',
       });
     }
   }
-  if (data.fixed.execution)
-    return [
-      { kind: 'header', text: 'EXECUTION NODE' },
-      {
-        kind: 'header',
-        text: `Runs as @${data.fixed.execution.agent} on ${data.fixed.execution.server}`,
-      },
-      {
-        kind: 'header',
-        text: 'Manage runtime, prompt, access and skills on that node.',
-      },
-      {
-        kind: 'header',
-        text: 'The execution profile must also grant the selected team delegates.',
-      },
-      {
-        kind: 'header',
-        text: 'Use Agent builder to change this team member or its execution location.',
-      },
-      ...delegates,
-    ];
   const rows: SettingsRow[] = [
     { kind: 'header', text: 'GENERAL' },
     field(
