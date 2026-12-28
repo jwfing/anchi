@@ -69,6 +69,7 @@ const roleSchema = z.strictObject({
   image: idSchema.default(BASE_IMAGE),
   egress: agentLayerSchema.shape.egress,
   maxTasks: agentLayerSchema.shape.maxTasks,
+  keepFiles: agentLayerSchema.shape.keepFiles,
 });
 
 export interface Role extends Omit<z.infer<typeof roleSchema>, 'prompt' | 'rules'> {
@@ -233,6 +234,7 @@ export function roleAgent(
       skills: role.skills,
       egress: role.egress,
       maxTasks: role.maxTasks,
+      keepFiles: role.keepFiles,
     }),
     sourceFiles: role.file ? [role.file] : [],
   };

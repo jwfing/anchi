@@ -45,6 +45,13 @@ const spawnArgs = {
       "Less than the role's access, by connector: read, comment, ask or write. Give only what " +
         "the task needs; by default the role's whole access.",
     ),
+  keep_files: z
+    .boolean()
+    .optional()
+    .describe(
+      'Save its files and conversation when its sandbox ends. Only for work that exists nowhere ' +
+        'else and goes on later; not needed for what is pushed or handed in.',
+    ),
   result: resultSpecSchema
     .optional()
     .describe(
@@ -303,7 +310,9 @@ export const ROLE_TOOLS: AnchiTool[] = [
     description:
       'Make a task agent from a role (one of anchi_list_roles) for one part of the work. It runs ' +
       'in a sandbox of its own that is removed afterwards. By default waits for its turn to ' +
-      'finish and returns the result. Go on in the same task agent with anchi_send_to_task.',
+      'finish and returns the result. Go on in the same task agent with anchi_send_to_task: ' +
+      'about ten minutes after its last turn its sandbox is deleted, and it then starts again ' +
+      'with only its first request and last answer. Have it push or hand in all that matters.',
     args: z.strictObject({ ...spawnArgs, ...waitArgs }),
     available: conducts,
     run: async (ctx, { wait, timeout_minutes, ...request }, host) =>

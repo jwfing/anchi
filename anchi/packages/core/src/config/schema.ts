@@ -213,6 +213,11 @@ export const agentLayerSchema = z.strictObject({
   accounts: accountsSchema.optional(),
   /** Tasks of this agent that run at the same time; the others queue (default 3). */
   maxTasks: z.number().int().min(1).max(10).optional(),
+  /**
+   * Task sandboxes: save each task's files and conversation on this computer when its sandbox
+   * ends, and put them back when the task goes on. Without it they go with the sandbox.
+   */
+  keepFiles: z.boolean().optional(),
   /** Hosts the agent's cells may reach (plus its runtime and connectors); omitted: any. */
   egress: z.array(egressPattern).max(100).optional(),
 });
@@ -248,6 +253,7 @@ export const resolvedAgentSchema = z
       .strictObject({ disable: z.array(highRiskIdSchema).max(30).default([]) })
       .default({ disable: [] }),
     maxTasks: z.number().int().min(1).max(10).default(DEFAULT_MAX_TASKS),
+    keepFiles: z.boolean().default(false),
     egress: z.array(egressPattern).max(100).optional(),
   })
   .refine((a) => a.runtime === 'codex' || a.sandbox === 'cell', {

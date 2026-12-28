@@ -24,7 +24,7 @@ export interface TaskStep {
   /** The workflow run it belongs to; none for a task agent a conductor made. */
   run?: string;
   /** What the conductor chose beside the access. */
-  role?: { runtime: Runtime; repository: string | null };
+  role?: { runtime: Runtime; repository: string | null; keepFiles?: boolean };
   access: StepAccess;
   commentOn: string | null;
   result: WorkflowRunStep['result'];

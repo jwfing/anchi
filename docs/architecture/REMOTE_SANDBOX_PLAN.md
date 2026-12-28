@@ -76,7 +76,7 @@ Live result (2026-12-27) on an instabox VM: a full clone of a private repository
 
 ## What is missing
 
-- The home of an instabox task is still saved to, scanned on and restored from the daemon's computer. With a large clone in it that takes longer than the ten minutes allowed on a slow line, and the task cannot be continued.
+- The home of an instabox task with `keepFiles: true` is saved to, scanned on and restored from the daemon's computer. With a large clone in it that takes longer than the ten minutes allowed on a slow line, and the task cannot be continued.
 - Cancelling a task while its sandbox is set up takes effect after the step under way; for instabox, creating the VM and building its image is one step of about a minute.
 - The connector services (Slack, Notion, Google) do not run in the host services, custom images are refused, and so are polling triggers.
 - The remote sandbox builds its image every time.

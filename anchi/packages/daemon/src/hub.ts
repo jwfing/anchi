@@ -70,6 +70,8 @@ interface LiveCell {
   key: string;
   idle?: NodeJS.Timeout;
   lastUsed: number;
+  /** The task went on without its files and conversation, and has no new session yet. */
+  fresh?: boolean;
 }
 
 export const DEFAULT_TURN_TIMEOUT_MS = 60 * 60_000;
@@ -93,6 +95,15 @@ export interface HubOptions {
   layout: HomeLayout;
   store: Store;
   guest: Guest;
+  /** What a task's sandbox leaves behind; undefined where every task keeps its home. */
+  files?: () =>
+    | {
+        /** Its home was saved here: a new sandbox has it back. */
+        saved(task: string): boolean;
+        /** Its live sandbox goes with everything in it. */
+        discards(task: string): boolean;
+      }
+    | undefined;
   submitResult?(taskId: string, result: unknown): { ok: true };
   idleMs?: number;
   /** How long a task waits for a free cell (default 10 minutes). */
@@ -564,7 +575,11 @@ export class Hub extends EventEmitter<HubEvents> {
         'commenting needs pull_request; without one, ask for the access {"github":"read"}',
       );
     const step: TaskStep = {
-      role: { runtime: this.runtimeFor(role, parent, pullRequest, request.runtime), repository },
+      role: {
+        runtime: this.runtimeFor(role, parent, pullRequest, request.runtime),
+        repository,
+        ...(request.keep_files ? { keepFiles: true } : {}),
+      },
       access,
       commentOn: access.github === 'comment' ? pullRequest : null,
       result: request.result ?? {},
@@ -1029,8 +1044,8 @@ export class Hub extends EventEmitter<HubEvents> {
       try {
         for await (const event of cell.session.run({
           turn: turnId,
-          input,
-          resumeId: task.resumeId ?? undefined,
+          input: cell.fresh ? this.startOver(task, input) : input,
+          resumeId: cell.fresh ? undefined : (task.resumeId ?? undefined),
           options: {
             model: agent.model,
             effort: agent.effort,
@@ -1041,6 +1056,7 @@ export class Hub extends EventEmitter<HubEvents> {
           },
         })) {
           if (event.type === 'session.started') {
+            cell.fresh = false;
             this.opts.store.setResumeId(task.id, event.resumeId);
             task = { ...task, resumeId: event.resumeId };
           }
@@ -1242,7 +1258,37 @@ export class Hub extends EventEmitter<HubEvents> {
     });
     const version = await session.ready;
     this.log(`cell ${task.id} ready (${version})`);
+    const files = this.opts.files?.();
+    if (task.resumeId && files && !files.saved(task.id)) {
+      cell.fresh = true;
+      this.notice(
+        task.id,
+        'the earlier sandbox was deleted with its files and conversation: going on in a new one, from the first request and the last answer',
+      );
+    }
     return cell;
+  }
+
+  /** Whether the task's files outlive its sandbox: its agent, role or conductor asked for it. */
+  keepsFiles(taskId: string): boolean {
+    const agent = this.agentFor(this.getTask(taskId));
+    return agent.keepFiles || agent.step?.role?.keepFiles === true;
+  }
+
+  /** What a task that goes on in an empty sandbox is told before `text`. */
+  private startOver(task: TaskRow, text: string): string {
+    const events = this.opts.store.events(task.id).map((e) => e.event);
+    const first = events.find((e) => e.type === 'input');
+    const last = events.findLast((e) => e.type === 'message');
+    const part = (title: string, body?: string) =>
+      body ? [`<${title}>\n${body.slice(0, 20_000)}\n</${title}>`] : [];
+    return [
+      'You worked on this task before, in a sandbox that was deleted with its files and your ' +
+        'conversation. Only what you pushed or posted still exists: look there before you go on.',
+      ...part('first-request', first?.type === 'input' ? first.text : undefined),
+      ...part('your-last-answer', last?.type === 'message' ? last.text : undefined),
+      `The new message:\n\n${text}`,
+    ].join('\n\n');
   }
 
   private armIdle(taskId: string) {
@@ -1370,6 +1416,8 @@ export class Hub extends EventEmitter<HubEvents> {
 
   private async scanBeforeClose(taskId: string, cell: LiveCell): Promise<void> {
     if (this.opts.scanOnClose === false || cell.session.closed) return;
+    // Nothing of it is kept, so there is nothing a credential could stay in.
+    if (this.opts.files?.()?.discards(taskId)) return;
     const task = this.opts.store.getTask(taskId);
     if (!task) return;
     let timer: NodeJS.Timeout | undefined;
