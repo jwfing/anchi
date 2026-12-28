@@ -31,6 +31,9 @@ Follows the Keep a Changelog structure. The version comes from `anchi/package.js
 
 - Roles in the desktop app. **Settings → Roles** shows each role and changes its description, AI accounts, models, access and instructions, after a review of the change to its files (`roles.get`, `roles.update`); more access is confirmed in a system dialog, and instructions kept in a file outside `~/.anchi/roles` are never written. An agent's **Access** tab, **Blank agent** and the builder take `roles`, and settings take `keepFiles`; what a conductor reaches through its roles is listed before you create it. New agent has templates for a development lead and a ticket desk, and Getting started makes the conductor `@lead`.
 
+- The desktop app shows how a job hangs together. Above a task's conversation: the conductor that made it, a tree of every task on the job (each opens on a click, also under History), and whether it runs on this computer or a remote machine and keeps its files (`tasks.sandbox`). When a task's sandbox is gone, the reply box says that a reply goes on in an empty one. The tasks of a deleted role can still be read.
+- Needs you lists a remote sandbox that could not be removed and is still billed, and an AWS login that has ended, with the command that renews it (`loginEnded` in the connector status).
+
 ### Fixed
 
 - Getting started, in the desktop app and in the terminal, made an agent `@dev`, which hides the role `dev` from every conductor; it no longer does, and making any agent with a role's name warns. It also no longer takes a role that has tasks for an agent of yours, to be given a first task.

@@ -29,7 +29,7 @@ import { count } from '../src/renderer/format.ts';
 import { guideUrl, needsOAuthApp, TOKEN_SOURCE } from '../src/renderer/guides.ts';
 import { ConnectorLogo, connectorName } from '../src/renderer/logos.tsx';
 import { Markdown } from '../src/renderer/markdown.tsx';
-import { agentActivity, EMPTY_MODEL, reduce } from '../src/renderer/model.ts';
+import { agentActivity, EMPTY_MODEL, reduce, taskFamily } from '../src/renderer/model.ts';
 import { toolSummary, transcript } from '../src/renderer/transcript.ts';
 import {
   auditHosts,
@@ -704,6 +704,55 @@ describe('agent conversation', () => {
     const agent = view([task({ status: 'failed' })], { role: undefined });
     for (const text of ['>Access<', '>Advanced<', 'Start a new task', 'Start over'])
       expect(agent).toContain(text);
+  });
+
+  it('links a task to the conductor that made it and to the others on the job', () => {
+    const lead = task({ id: 'l', agentId: 'lead', rootId: 'l', title: 'The job' });
+    const dev = task({ id: 'd', agentId: 'dev', rootId: 'l', parentId: 'l', createdAt: 5 });
+    const sub = task({ id: 's', agentId: 'lead', rootId: 'l', parentId: 'l', createdAt: 9 });
+    const review = task({ id: 'r', agentId: 'reviewer', rootId: 'l', parentId: 's' });
+    const other = task({ id: 'o', agentId: 'dev', rootId: 'o' });
+    const tasks = { l: lead, d: dev, s: sub, r: review, o: other };
+    const model = { ...EMPTY_MODEL, tasks };
+    const ids = (t: TaskRow, m = model) => taskFamily(m, t).map((f) => `${f.task.id}${f.depth}`);
+    for (const t of [lead, dev, review]) expect(ids(t)).toEqual(['l0', 'd1', 's1', 'r2']);
+    expect(ids(other)).toEqual(['o0']);
+    // The conductor's task is not loaded, or was deleted.
+    expect(ids(sub, { ...model, tasks: { s: sub, r: review } as never })).toEqual(['s0', 'r1']);
+    const agent = { id: 'dev', name: 'dev', role: true, connectors: [], maxTasks: 3, file: '' };
+    const out = renderToStaticMarkup(
+      <Ctx.Provider
+        value={
+          {
+            model: { ...model, agents: [agent] },
+            server: { name: 'local', label: 'local', status: 'connected' },
+            loadEvents: () => undefined,
+          } as unknown as AppContext
+        }
+      >
+        <AgentView agentId="dev" taskId="d" />
+      </Ctx.Provider>,
+    );
+    expect(out).toMatch(/Made by @(<!-- -->)?lead/);
+    expect(out).toContain('4 tasks');
+    expect(out.match(/class="family-row/g)).toHaveLength(4);
+    // A role that was deleted since: its task is still there to read.
+    const gone = renderToStaticMarkup(
+      <Ctx.Provider
+        value={
+          {
+            model,
+            server: { name: 'local', label: 'local', status: 'connected' },
+            loadEvents: () => undefined,
+          } as unknown as AppContext
+        }
+      >
+        <AgentView agentId="dev" taskId="d" />
+      </Ctx.Provider>,
+    );
+    expect(gone).toContain('no longer exists. Its earlier tasks can be read');
+    expect(gone).toMatch(/class="thread-composer" hidden/);
+    expect(gone).toMatch(/Made by @(<!-- -->)?lead/);
   });
 
   it('counts what each host was asked and what was refused in the task record', () => {

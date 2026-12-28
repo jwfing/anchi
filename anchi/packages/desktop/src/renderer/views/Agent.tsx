@@ -1,12 +1,12 @@
 import { sanitize, sanitizeLine } from '@anchi/core/sanitize';
-import type { AgentSummary, Approval, TaskAudit, TaskRow } from '@anchi/protocol';
+import type { AgentSummary, Approval, TaskAudit, TaskRow, TaskSandbox } from '@anchi/protocol';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { agentLabel, useApp } from '../App.tsx';
 import { message } from '../api.ts';
 import { ago, count, duration, tokens } from '../format.ts';
 import { connectorName } from '../logos.tsx';
 import { Markdown } from '../markdown.tsx';
-import { agentTasks } from '../model.ts';
+import { agentTasks, taskFamily } from '../model.ts';
 import { doing, transcript } from '../transcript.ts';
 import { accountName, Avatar, Composer, Icon, Linked, StatusPill } from '../ui.tsx';
 import { onHost, roomName } from '../vault.tsx';
@@ -75,12 +75,24 @@ export function reachChips(agent: AgentSummary): { text: string; tone: 'off' | '
   return chips;
 }
 
+const goneAgent = (id: string): AgentSummary => ({
+  id,
+  name: id,
+  role: true,
+  connectors: [],
+  status: 'idle',
+  running: 0,
+  queued: 0,
+  maxTasks: 0,
+  file: '',
+});
+
 const started = (task: TaskRow) =>
   task.trigger === 'user' ? 'started by you' : `started by ${sanitizeLine(task.trigger)}`;
 
 export function AgentView({ agentId, taskId }: { agentId: string; taskId?: string }) {
   const { model, act, server, call, setView } = useApp();
-  const agent = model.agents.find((a) => a.id === agentId);
+  const found = model.agents.find((a) => a.id === agentId);
   const tasks = agentTasks(model, agentId);
   const [tab, setTab] = useState<Tab>('chat');
   const [history, setHistory] = useState(false);
@@ -88,8 +100,11 @@ export function AgentView({ agentId, taskId }: { agentId: string; taskId?: strin
   const [fresh, setFresh] = useState(false);
   const [record, setRecord] = useState(false);
 
-  if (!agent) return <main className="main empty">This agent no longer exists.</main>;
   const task = fresh ? undefined : shownTask(tasks, chosen);
+  const sandbox = useSandbox(task);
+  if (!found && !task) return <main className="main empty">This agent no longer exists.</main>;
+  // The tasks of an agent or role that was deleted can still be read, not continued.
+  const agent = found ?? goneAgent(agentId);
   const mode = composerMode(task, fresh);
   const name = agentLabel(agent);
   const open = (id: string) => {
@@ -124,14 +139,14 @@ export function AgentView({ agentId, taskId }: { agentId: string; taskId?: strin
               )}
             </span>
             <span className="chips">
-              {reachChips(agent).map((c) => (
+              {(found ? reachChips(found) : []).map((c) => (
                 <span key={c.text} className={`chip chip-${c.tone}`}>
                   {c.text}
                 </span>
               ))}
             </span>
           </div>
-          {agent.role && (
+          {found?.role && (
             <button
               type="button"
               className="btn btn-ghost"
@@ -153,7 +168,7 @@ export function AgentView({ agentId, taskId }: { agentId: string; taskId?: strin
               <Icon name="clock" size={15} /> History
             </button>
           )}
-          <div className="segmented" role="tablist" aria-label="Agent view">
+          <div className="segmented" role="tablist" aria-label="Agent view" hidden={agent.role}>
             {/* A role is no agent with settings of its own: only its task agents have a chat. */}
             {(agent.role ? [] : TABS).map((t) => (
               <button
@@ -172,6 +187,11 @@ export function AgentView({ agentId, taskId }: { agentId: string; taskId?: strin
             ))}
           </div>
         </div>
+        {!found && (
+          <div className="banner banner-warn">
+            {name} no longer exists. Its earlier tasks can be read, not continued.
+          </div>
+        )}
         {agent.error && (
           <div className="banner banner-error">
             This agent cannot run: {sanitizeLine(agent.error)}
@@ -198,6 +218,7 @@ export function AgentView({ agentId, taskId }: { agentId: string; taskId?: strin
           />
         ) : (
           <>
+            {task && <TaskBar task={task} sandbox={sandbox} />}
             <div className="scroll conversation thread-pane">
               {task ? (
                 <Thread key={task.id} task={task} onRecord={() => setRecord(!record)} />
@@ -220,7 +241,13 @@ export function AgentView({ agentId, taskId }: { agentId: string; taskId?: strin
                 </div>
               )}
             </div>
-            <div className="thread-composer" hidden={agent.role && !task}>
+            <div className="thread-composer" hidden={!found || (agent.role && !task)}>
+              {mode === 'continue' && sandbox?.emptied && (
+                <div className="small muted emptied" role="note">
+                  This task’s files and conversation were deleted with its sandbox. A reply goes on
+                  in an empty one, which is told the first request and the last answer.
+                </div>
+              )}
               <Composer
                 label={mode === 'continue' ? `Reply to ${name}` : `New task for ${name}`}
                 placeholder={
@@ -282,6 +309,116 @@ export function AgentView({ agentId, taskId }: { agentId: string; taskId?: strin
   );
 }
 
+/** Where a task runs and whether its files stay; read again when a sandbox may have closed. */
+function useSandbox(task: TaskRow | undefined): TaskSandbox | null {
+  const { model, call } = useApp();
+  const [found, setFound] = useState<{ task: string; sandbox: TaskSandbox | null }>();
+  const id = task?.id;
+  useEffect(() => {
+    if (!id) return;
+    let current = true;
+    const read = () =>
+      // An older daemon does not know the method: then nothing is said.
+      void call('tasks.sandbox', { taskId: id }).then(
+        (sandbox) => current && setFound({ task: id, sandbox }),
+        () => undefined,
+      );
+    read();
+    // An idle sandbox closes without a word about the task.
+    const timer = setInterval(read, 60_000);
+    return () => {
+      current = false;
+      clearInterval(timer);
+    };
+  }, [id, task?.status, model.agents, call]);
+  return found && found.task === id ? found.sandbox : null;
+}
+
+/** The task's place among those that work on the same thing, and where it runs. */
+function TaskBar({ task, sandbox }: { task: TaskRow; sandbox: TaskSandbox | null }) {
+  const { model, call, dispatch, setView } = useApp();
+  useEffect(() => {
+    // The window holds the newest tasks; those of an older job are read when one is opened.
+    void call('tasks.tree', { taskId: task.id })
+      .then((tasks) => dispatch({ type: 'tasks', tasks }))
+      .catch(() => undefined);
+  }, [task.id, call, dispatch]);
+  const open = (t: TaskRow) => setView({ kind: 'agent', agentId: t.agentId, taskId: t.id });
+  const parent = task.parentId ? model.tasks[task.parentId] : undefined;
+  const family = taskFamily(model, task);
+  const working = family.filter(({ task: t }) => t.status === 'running').length;
+  if (family.length < 2 && !parent && !sandbox) return null;
+  return (
+    <div className="task-bar">
+      <div className="row gap wrap small" hidden={!parent && !sandbox}>
+        {parent && (
+          <button type="button" className="link small made-by" onClick={() => open(parent)}>
+            Made by @{sanitizeLine(parent.agentId)}: {sanitizeLine(parent.title)}
+          </button>
+        )}
+        <span className="grow" />
+        {sandbox && (
+          <>
+            <span className="tag tag-off">
+              {sandbox.place === 'remote' ? 'Remote sandbox' : 'Sandbox on this computer'}
+            </span>
+            <span className="tag tag-off">
+              {sandbox.keepsFiles ? 'Files kept' : 'Files deleted with the sandbox'}
+            </span>
+          </>
+        )}
+      </div>
+      {family.length > 1 && (
+        <details>
+          <summary className="small">
+            {count(family.length, 'task')} on this job{working ? ` · ${working} running` : ''}
+          </summary>
+          <div className="family">
+            {family.map(({ task: t, depth }) => (
+              <FamilyRow
+                key={t.id}
+                task={t}
+                depth={depth}
+                current={t.id === task.id}
+                onOpen={() => open(t)}
+              />
+            ))}
+          </div>
+        </details>
+      )}
+    </div>
+  );
+}
+
+function FamilyRow({
+  task,
+  depth = 0,
+  current,
+  onOpen,
+}: {
+  task: TaskRow;
+  depth?: number;
+  current?: boolean;
+  onOpen(): void;
+}) {
+  const { model } = useApp();
+  return (
+    <button
+      type="button"
+      className="family-row small"
+      style={{ paddingLeft: 8 + Math.min(depth, 6) * 18 }}
+      aria-current={current}
+      onClick={onOpen}
+    >
+      <Avatar id={task.agentId} size={22} />
+      <span className="strong">@{sanitizeLine(task.agentId)}</span>
+      <span className="muted ellipsis grow">{sanitizeLine(task.title)}</span>
+      {task.execution && <span className="muted">{sanitizeLine(task.execution.server)}</span>}
+      <StatusPill status={task.status} waiting={model.approvals.some((a) => a.task === task.id)} />
+    </button>
+  );
+}
+
 /** One task read as a conversation: what was asked, what the agent did and said, what waits. */
 function Thread({ task, onRecord }: { task: TaskRow; onRecord: () => void }) {
   const { model, loadEvents, act, call } = useApp();
@@ -290,7 +427,6 @@ function Thread({ task, onRecord }: { task: TaskRow; onRecord: () => void }) {
   }, [task.id, loadEvents]);
   const items = useMemo(() => transcript(model.events[task.id] ?? []), [model.events, task.id]);
   const approvals = model.approvals.filter((a) => a.task === task.id);
-  const children = Object.values(model.tasks).filter((t) => t.parentId === task.id);
   const active = task.status === 'running' || task.status === 'queued';
   const now = doing(items);
   const end = useRef<HTMLDivElement>(null);
@@ -298,6 +434,8 @@ function Thread({ task, onRecord }: { task: TaskRow; onRecord: () => void }) {
     end.current?.scrollIntoView({ block: 'end' });
   }, [items.length, approvals.length]);
   const observed = task.peer?.kind === 'mirror' && task.peer.observed;
+  const known = model.agents.some((a) => a.id === task.agentId);
+  const parent = task.parentId ? model.tasks[task.parentId] : undefined;
   const elapsed = task.startedAt ? (task.finishedAt ?? Date.now()) - task.startedAt : 0;
 
   return (
@@ -325,7 +463,11 @@ function Thread({ task, onRecord }: { task: TaskRow; onRecord: () => void }) {
       {items.map((i) =>
         i.kind === 'input' ? (
           <div key={i.seq} className={`bubble-user ${i.fromTask ? 'bubble-system' : ''}`}>
-            {i.fromTask && <div className="small bubble-from">from another task</div>}
+            {i.fromTask && (
+              <div className="small bubble-from">
+                {parent ? `from @${sanitizeLine(parent.agentId)}` : 'from another task'}
+              </div>
+            )}
             <Linked text={i.text} />
           </div>
         ) : i.kind === 'message' ? (
@@ -349,16 +491,6 @@ function Thread({ task, onRecord }: { task: TaskRow; onRecord: () => void }) {
       {!items.some((i) => i.kind === 'message') && !active && task.result && (
         <div className="thread-message">
           <Markdown text={sanitize(task.result.slice(0, 20_000))} />
-        </div>
-      )}
-      {children.length > 0 && (
-        <div className="chips">
-          {children.map((c) => (
-            <span key={c.id} className="chip">
-              ↳ handed to @{sanitizeLine(c.agentId)} · {c.status}
-              {c.execution ? ` · ${sanitizeLine(c.execution.server)}` : ''}
-            </span>
-          ))}
         </div>
       )}
       {approvals.map((a) => (
@@ -389,7 +521,7 @@ function Thread({ task, onRecord }: { task: TaskRow; onRecord: () => void }) {
           )}
         </div>
       )}
-      {!observed && (task.status === 'failed' || task.status === 'cancelled') && (
+      {!observed && known && (task.status === 'failed' || task.status === 'cancelled') && (
         <div className="thread-recover">
           <span className="small">
             This task {task.status === 'failed' ? 'failed' : 'was cancelled'}.
@@ -405,13 +537,14 @@ function Thread({ task, onRecord }: { task: TaskRow; onRecord: () => void }) {
 /** Retry in the same session, start over with the original request, or cancel what runs. */
 function TaskActions({ task, compact }: { task: TaskRow; compact?: boolean }) {
   const { act, call, model } = useApp();
-  const role = !!model.agents.find((a) => a.id === task.agentId)?.role;
+  const agent = model.agents.find((a) => a.id === task.agentId);
+  const role = !agent || !!agent.role;
   const active = task.status === 'running' || task.status === 'queued';
   const again = task.status === 'failed' || task.status === 'cancelled';
   const size = compact ? 'btn btn-small' : 'btn';
   return (
     <>
-      {again && (
+      {again && agent && (
         <>
           <button
             type="button"
@@ -474,7 +607,7 @@ function History({
   onOpen: (taskId: string) => void;
   onGone: () => void;
 }) {
-  const { model, act, call, dispatch } = useApp();
+  const { model, act, call, dispatch, setView } = useApp();
   const [filter, setFilter] = useState<HistoryFilter>('all');
   const [text, setText] = useState('');
   const [selected, setSelected] = useState(chosen);
@@ -602,12 +735,11 @@ function History({
             <section className="card">
               <h3>Handed off</h3>
               {children.map((c) => (
-                <span key={c.id} className="row gap small">
-                  <Avatar id={c.agentId} size={22} />
-                  <span className="strong">@{sanitizeLine(c.agentId)}</span>
-                  <span className="muted ellipsis grow">{sanitizeLine(c.title)}</span>
-                  <StatusPill status={c.status} />
-                </span>
+                <FamilyRow
+                  key={c.id}
+                  task={c}
+                  onOpen={() => setView({ kind: 'agent', agentId: c.agentId, taskId: c.id })}
+                />
               ))}
             </section>
           )}

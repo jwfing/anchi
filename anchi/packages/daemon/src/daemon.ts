@@ -393,8 +393,13 @@ export class Daemon {
 
   private async readSetupStatus(): Promise<SetupStatus> {
     await this.hostLoginSync;
+    const status = await setupStatus(this.guest, this.vm, this.services);
+    const loginEnded = this.awsLoginEnded();
     return {
-      ...(await setupStatus(this.guest, this.vm, this.services)),
+      ...status,
+      connectors: status.connectors.map((c) =>
+        c.id === 'aws' && loginEnded ? { ...c, loginEnded } : c,
+      ),
       hostLogins: this.hostLogins.status,
     };
   }
@@ -1383,6 +1388,7 @@ export class Daemon {
         offset: typeof q.offset === 'number' ? q.offset : undefined,
       }),
     'tasks.tree': ({ taskId: id }) => this.store.tree(this.hub.getTask(taskId(id)).rootId),
+    'tasks.sandbox': ({ taskId: id }) => this.hub.sandboxOf(taskId(id)),
     'tasks.delete': async ({ taskId: id }) => {
       const deleted = await this.hub.deleteTask(taskId(id));
       const pruned = this.pruneHomes();
@@ -1776,7 +1782,12 @@ export class Daemon {
   private async connectorStatus(id: ConnectorStatus['id']): Promise<ConnectorStatus> {
     const status = (await connectorStatuses(this.guest)).find((c) => c.id === id)!;
     if (id !== 'aws') return status;
-    return { ...status, profile: this.hostConnectors().aws?.profile ?? null };
+    const loginEnded = this.awsLoginEnded();
+    return {
+      ...status,
+      profile: this.hostConnectors().aws?.profile ?? null,
+      ...(loginEnded ? { loginEnded } : {}),
+    };
   }
 
   private hostConnectors() {
@@ -1839,6 +1850,13 @@ export class Daemon {
       : `Renew the credentials of AWS profile ${aws.profile} on the computer the daemon runs on.`;
   }
 
+  /** The profile whose credentials the daemon cannot renew until the user logs in again. */
+  private awsLoginEnded(): ConnectorStatus['loginEnded'] {
+    const aws = this.hostConnectors().aws;
+    if (!aws || !(this.awsRefreshFailing || this.awsEnded())) return undefined;
+    return { profile: aws.profile, command: aws.login ?? null };
+  }
+
   /** Why AWS cannot be used now, or null as far as the daemon knows. */
   private awsEnded(): string | null {
     const aws = this.hostConnectors().aws;
@@ -1863,6 +1881,7 @@ export class Daemon {
   }
 
   private awsRestored(): void {
+    this.awsRefreshFailing = false;
     this.awsNoted.clear();
     this.workflows.loginRestored();
   }

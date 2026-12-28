@@ -388,6 +388,34 @@ describe('needs you', () => {
     expect(attentionCount(found)).toBe(2);
   });
 
+  it('adds remote sandboxes that are left and an AWS login that has ended', () => {
+    const dev = { id: 'dev', kept: ['far', 'near'], remoteTasks: ['far', 'runs'] };
+    const setup = {
+      vm: 'running',
+      placement: 'host',
+      vaultUnlocked: true,
+      vaultKeyPresent: true,
+      installed: true,
+      connectors: [
+        { id: 'aws', loginEnded: { profile: 'work', command: 'aws sso login --profile work' } },
+      ],
+    };
+    const model = {
+      ...EMPTY_MODEL,
+      setup: setup as never,
+      agents: [dev as never],
+      tasks: { far: { id: 'far', title: 'The change' } as never },
+    };
+    const found = attention({ local: model }, [local], null);
+    expect(found.notices).toMatchObject([
+      { kind: 'aws', profile: 'work', command: 'aws sso login --profile work' },
+      { kind: 'sandbox', agent: 'dev', task: 'far', title: 'The change' },
+    ]);
+    // What a machine last said does not hold while it is away.
+    const away = attention({ local: model }, [{ ...local, status: 'connecting' }], null);
+    expect(away.notices).toEqual([]);
+  });
+
   it('adds a locked vault, a machine that does not answer, and what can be upgraded', () => {
     const found = attention(
       { local: { ...EMPTY_MODEL, setup: locked } },

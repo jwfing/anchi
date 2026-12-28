@@ -15,6 +15,9 @@ export type Notice =
   /** The VM is stopped, or its parts were installed by another version of Anchi. */
   | { kind: 'room'; server: ServerState; outdated: boolean; host?: true }
   | { kind: 'connection'; server: ServerState }
+  /** A finished task whose remote sandbox is still there, and billed. */
+  | { kind: 'sandbox'; server: ServerState; agent: string; task: string; title: string }
+  | { kind: 'aws'; server: ServerState; profile: string; command: string | null }
   | { kind: 'upgrade'; server: ServerState; version: string }
   | { kind: 'update'; update: ReleaseUpdate };
 
@@ -53,6 +56,21 @@ export function attention(
           ...(onHost(setup) ? { host: true } : {}),
         });
       else if (vaultLocked(setup)) notices.push({ kind: 'vault', server });
+      const aws = setup.connectors?.find((c) => c.id === 'aws')?.loginEnded;
+      if (aws) notices.push({ kind: 'aws', server, ...aws });
+    }
+    if (server.status === 'connected') {
+      const model = fleet[server.name];
+      for (const agent of model?.agents ?? [])
+        for (const task of agent.kept ?? [])
+          if (agent.remoteTasks?.includes(task))
+            notices.push({
+              kind: 'sandbox',
+              server,
+              agent: agent.id,
+              task,
+              title: model?.tasks[task]?.title ?? task,
+            });
     }
     if (server.newer && server.install === 'release' && !server.upgrading) {
       notices.push({ kind: 'upgrade', server, version: server.newer });
@@ -121,7 +139,11 @@ export function NeedsYouView({
         ))}
         {notices.map((n) => (
           <NoticeCard
-            key={n.kind === 'update' ? 'update' : `${n.kind}:${n.server.name}`}
+            key={
+              n.kind === 'update'
+                ? 'update'
+                : `${n.kind}:${n.server.name}:${n.kind === 'sandbox' ? n.task : ''}`
+            }
             notice={n}
             onPostpone={onPostpone}
           />
@@ -219,6 +241,49 @@ function NoticeCard({ notice: n, onPostpone }: { notice: Notice; onPostpone: () 
         </button>
       );
       break;
+    case 'sandbox':
+      icon = 'server';
+      title = `A remote sandbox of @${sanitizeLine(n.agent)} is still there, and billed`;
+      detail = `“${sanitizeLine(n.title)}” has ended, but its sandbox could not be removed. Anchi tries again every ten minutes while it runs; the conversation has its name, should you want to remove it yourself.`;
+      actions = (
+        <button
+          type="button"
+          className="btn"
+          onClick={() => {
+            selectServer(n.server.name);
+            setView({ kind: 'agent', agentId: n.agent, taskId: n.task });
+          }}
+        >
+          Open the task
+        </button>
+      );
+      break;
+    case 'aws': {
+      const command = n.command && sanitizeLine(n.command);
+      const place = n.server.name === 'local' ? 'in a terminal' : `on ${where(n.server)}`;
+      icon = 'key';
+      title = `The AWS login on ${where(n.server)} has ended`;
+      detail = `Agents cannot use AWS until you log in again. ${
+        command
+          ? `Run ${command} ${place}.`
+          : `Renew the credentials of the profile ${sanitizeLine(n.profile)} ${place}.`
+      } Anchi notices within a minute.`;
+      actions = command && (
+        <button
+          type="button"
+          className="btn"
+          onClick={() =>
+            void act(async () => {
+              await window.anchi.copyAwsLogin(n.server.name);
+              setCopied(true);
+            })
+          }
+        >
+          {copied ? 'Copied' : 'Copy command'}
+        </button>
+      );
+      break;
+    }
     case 'upgrade':
       icon = 'sparkle';
       title = `Anchi ${sanitizeLine(n.version)} is available for ${where(n.server)}`;

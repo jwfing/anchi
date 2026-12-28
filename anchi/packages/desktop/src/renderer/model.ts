@@ -175,6 +175,22 @@ export function taskLines(model: Model, remote: boolean): TaskLine[] {
     .sort((a, b) => rank[a.tone] - rank[b.tone] || a.task.createdAt - b.task.createdAt);
 }
 
+/** A task with those it handed work to, below it: the conductor's first, each before its own. */
+export function taskFamily(model: Model, task: TaskRow): { task: TaskRow; depth: number }[] {
+  const all = Object.values(model.tasks)
+    .filter((t) => t.rootId === task.rootId)
+    .sort((a, b) => a.createdAt - b.createdAt);
+  const walk = (parent: TaskRow, depth: number): { task: TaskRow; depth: number }[] => [
+    { task: parent, depth },
+    ...all
+      .filter((t) => t.parentId === parent.id && t.id !== parent.id)
+      .flatMap((t) => walk(t, depth + 1)),
+  ];
+  // Older tasks may not be loaded, or belong to another machine: then what is known hangs together.
+  const root = all.find((t) => t.id === task.rootId) ?? task;
+  return walk(root, 0);
+}
+
 /** Whether an agent has work under way: a turn running or queued, or a write that waits for you. */
 export function agentActive(model: Model, agent: AgentSummary): boolean {
   return (

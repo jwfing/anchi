@@ -57,6 +57,16 @@ export interface TaskRow {
   outputTokens: number;
 }
 
+/** Where a task runs and what becomes of its files; for daemons that run tasks in sandboxes. */
+export interface TaskSandbox {
+  /** The daemon's computer, or a remote machine. */
+  place: 'local' | 'remote';
+  /** Its files and conversation are saved on the daemon's computer when its sandbox closes. */
+  keepsFiles: boolean;
+  /** Its sandbox is gone with everything in it: a reply goes on in an empty one. */
+  emptied: boolean;
+}
+
 /** Task search: every field narrows the result. */
 export interface TaskQuery {
   agentId?: string;
@@ -143,6 +153,11 @@ export interface ConnectorStatus {
   account: string | null;
   /** AWS only: the host profile whose temporary credentials the daemon keeps refreshed. */
   profile?: string | null;
+  /**
+   * AWS only: the profile's login has ended, so its credentials cannot be renewed until the user
+   * logs in again on the daemon's computer; with the command for that where it is known.
+   */
+  loginEnded?: { profile: string; command: string | null };
 }
 
 /**
@@ -853,6 +868,8 @@ export interface Methods {
   'tasks.search': [TaskQuery, TaskRow[]];
   /** The task's delegation tree, root first, in creation order. */
   'tasks.tree': [{ taskId: string }, TaskRow[]];
+  /** Null where tasks do not run in sandboxes of their own (a server with cells, another machine). */
+  'tasks.sandbox': [{ taskId: string }, TaskSandbox | null];
   /** Deletes a finished task, its delegated tasks and their events. */
   /** `sandboxesLeft`: sandboxes of deleted tasks not removed yet; the daemon keeps trying. */
   'tasks.delete': [{ taskId: string }, { deleted: number; sandboxesLeft?: string[] }];

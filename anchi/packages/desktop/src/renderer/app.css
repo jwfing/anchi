@@ -2684,3 +2684,47 @@ h3 {
   color: var(--muted);
   display: inline-flex;
 }
+
+/* The job a task belongs to and where it runs, above its conversation. */
+.task-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--line);
+}
+.made-by {
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.task-bar summary {
+  cursor: pointer;
+  width: fit-content;
+}
+.family {
+  display: flex;
+  flex-direction: column;
+  max-height: 220px;
+  margin-top: 6px;
+  overflow-y: auto;
+}
+.family-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  text-align: left;
+  background: none;
+  border: 0;
+  border-radius: 8px;
+}
+.family-row:hover,
+.family-row[aria-current='true'] {
+  background: var(--line-soft);
+}
+.emptied {
+  padding: 0 4px 8px;
+}
