@@ -18,7 +18,7 @@ import { CodexSignIn } from '../src/codex-sign-in.ts';
 import { fakeCodex } from './fake-codex.ts';
 import { fakeClaude, LOCAL, TOKEN } from './fake-claude.ts';
 import { ServiceSetup } from '../src/services.ts';
-import { connectorSchema, HIGH_RISK_IDS, homeLayout } from '@anchi/core';
+import { connectorSchema, HIGH_RISK_IDS, homeLayout, SERVICE_CONNECTORS } from '@anchi/core';
 import { CLIENT_MAX_FRAME_BYTES, MAX_EVENT_TEXT } from '@anchi/protocol';
 import type { QuotaInfo, StoredEvent, TaskRow } from '@anchi/protocol';
 import {
@@ -1938,6 +1938,13 @@ describe('builder', () => {
     expect(readFileSync(join(root, 'agents/new-agent.yaml'), 'utf8')).toBe('runtime: codex\n');
     expect(readFileSync(join(root, 'agents/dev.yaml'), 'utf8')).toBe(original);
     expect(existsSync(join(root, 'agents/bad.yaml'))).toBe(false);
+    // A role is hidden by an agent of its name: said before one is made, not at every edit after.
+    const hiding = await client.call('agents.createPreview', {
+      agentId: 'sysop',
+      runtime: 'codex',
+    });
+    expect(hiding.warnings).toEqual([expect.stringContaining('"sysop" is also a role')]);
+    expect(p.warnings.join()).not.toContain('role');
     const discarded = await client.call('agents.createPreview', {
       agentId: 'cancelled',
       runtime: 'codex',
@@ -3643,6 +3650,14 @@ describe('host placement', () => {
       enabled: false,
     });
     expect(host.port).toBe(HOST_PORT_DEFAULT);
+    // No `sandboxes` in settings.yaml: no place to run tasks in.
+    expect(await client.call('sandboxes.status')).toEqual([]);
+    const { inventory } = await client.call('agents.settings', { agentId: 'dev' });
+    expect(inventory.connectors.filter((c) => c.unsupported).map((c) => c.id)).toEqual([
+      ...SERVICE_CONNECTORS.filter((id) => id !== 'slack'),
+    ]);
+    expect(inventory.runtimes.filter((r) => r.unsupported).map((r) => r.id)).toEqual(['hermes']);
+    expect(inventory.roles).toEqual(expect.arrayContaining(['dev', 'reviewer', 'sysop']));
     await expect(client.call('host.enable')).rejects.toThrow(/HOST_NOT_RUNNING/);
     expect((await client.call('host.disable')).enabled).toBe(false);
     // No trigger runs and there is no cell to reap without a VM: the reap answers empty.
@@ -3652,6 +3667,9 @@ describe('host placement', () => {
   it('is refused on a daemon that runs on a remote server', async () => {
     const { client } = await start();
     expect((await client.call('setup.status')).placement).toBe('local');
+    expect(await client.call('sandboxes.status')).toEqual([]);
+    const { inventory } = await client.call('agents.settings', { agentId: 'dev' });
+    expect([...inventory.connectors, ...inventory.runtimes].some((x) => x.unsupported)).toBe(false);
     for (const method of ['host.status', 'host.enable', 'host.disable'] as const) {
       await expect(client.call(method)).rejects.toThrow(/HOST_PLACEMENT_ONLY/);
     }

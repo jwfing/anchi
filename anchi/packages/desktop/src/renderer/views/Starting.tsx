@@ -1,6 +1,7 @@
 import { sanitizeLine } from '@anchi/core/sanitize';
 import type { SetupStatus } from '@anchi/protocol';
 import type { ServerState } from '../api.ts';
+import { onHost } from '../vault.tsx';
 import { useApp } from '../App.tsx';
 import { count } from '../format.ts';
 import { Icon } from '../ui.tsx';
@@ -57,8 +58,10 @@ export function startChecklist(
     },
     {
       id: 'room',
-      title: 'Secure room',
-      detail: 'The sealed space your agents run in',
+      title: onHost(setup) ? 'Anchi’s services' : 'Secure room',
+      detail: onHost(setup)
+        ? 'The gatekeeper between your agents and the network'
+        : 'The sealed space your agents run in',
       state: room,
       status:
         room === 'done'

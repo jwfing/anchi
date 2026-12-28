@@ -42,6 +42,10 @@ body,
   height: 100%;
   margin: 0;
 }
+/* Also over a class that sets `display`, such as .card. */
+[hidden] {
+  display: none !important;
+}
 /* An app shell: only its panes scroll, so a wheel over the rail never moves the window. */
 html,
 body {
@@ -1444,6 +1448,10 @@ h2 {
 .tag-ok {
   background: var(--accent-soft);
   color: var(--accent);
+}
+.tag-warn {
+  background: var(--approval-soft);
+  color: var(--approval);
 }
 .tag-off {
   background: var(--subtle);

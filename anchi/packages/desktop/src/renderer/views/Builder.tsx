@@ -8,6 +8,7 @@ import { transcript } from '../transcript.ts';
 import { plainWords } from '../access.ts';
 import { connectorName } from '../logos.tsx';
 import { accountName, Composer, Icon, type IconName, Linked } from '../ui.tsx';
+import { onHost } from '../vault.tsx';
 import { TranscriptItem } from './TaskPanel.tsx';
 
 /** Ready-made requests to the builder: a job, and the access it should ask for. */
@@ -17,35 +18,10 @@ export const TEMPLATES: {
   title: string;
   about: string;
   needs: string[];
+  /** Its connectors are services that only a remote server has. */
+  server?: true;
   request: string;
 }[] = [
-  {
-    id: 'reviewer',
-    icon: 'code',
-    title: 'Code reviewer',
-    about: 'Reads pull requests and leaves review comments.',
-    needs: ['GitHub'],
-    request:
-      'Create an agent with the id reviewer that reviews pull requests on GitHub and leaves review comments. It needs the github connector and no shared folder. Writes to GitHub must ask me first.',
-  },
-  {
-    id: 'developer',
-    icon: 'pen',
-    title: 'Developer',
-    about: 'Fixes issues in a folder you share and opens pull requests.',
-    needs: ['GitHub', '1 folder'],
-    request:
-      'Create an agent with the id developer that fixes issues in one shared folder and opens pull requests. It needs the github connector. Ask me which folder to share, read-write. Writes to GitHub must ask me first.',
-  },
-  {
-    id: 'inbox',
-    icon: 'mail',
-    title: 'Inbox assistant',
-    about: 'Sorts mail and drafts replies. Asks before sending.',
-    needs: ['Gmail'],
-    request:
-      'Create an agent with the id inbox that sorts my Gmail and drafts replies. It needs the gmail connector and no shared folder. It must ask me before sending anything.',
-  },
   {
     id: 'researcher',
     icon: 'search',
@@ -53,7 +29,17 @@ export const TEMPLATES: {
     about: 'Searches the web and writes a summary with sources.',
     needs: ['Web only'],
     request:
-      'Create an agent with the id researcher that searches the web and writes a summary with its sources. It needs no connector and no shared folder.',
+      'Create an agent with the id researcher that searches the web and writes a summary with its sources. It needs no connector.',
+  },
+  {
+    id: 'inbox',
+    icon: 'mail',
+    title: 'Inbox assistant',
+    about: 'Sorts mail and drafts replies. Asks before sending.',
+    needs: ['Gmail'],
+    server: true,
+    request:
+      'Create an agent with the id inbox that sorts my Gmail and drafts replies. It needs the gmail connector. It must ask me before sending anything.',
   },
   {
     id: 'social',
@@ -61,8 +47,9 @@ export const TEMPLATES: {
     title: 'Social drafter',
     about: 'Drafts posts for X and Reddit. Never posts without you.',
     needs: ['X', 'Reddit'],
+    server: true,
     request:
-      'Create an agent with the id social that drafts posts for X and Reddit. It needs the x and reddit connectors and no shared folder. It must never post without my approval.',
+      'Create an agent with the id social that drafts posts for X and Reddit. It needs the x and reddit connectors. It must never post without my approval.',
   },
 ];
 
@@ -163,8 +150,7 @@ export function BuilderView() {
           <span className="small muted">
             Drafting uses{' '}
             {builder?.runtime ? accountName(builder.runtime) : 'your first AI account'}. It sees
-            your skills, connections, folders and agents, and writes nothing until you create the
-            agent.
+            your skills, connections and agents, and writes nothing until you create the agent.
           </span>
         </div>
       </main>
@@ -184,10 +170,11 @@ function Starters({
   onTemplate: (request: string) => void;
   account?: string;
 }) {
-  const { act, dispatch, server, call } = useApp();
+  const { act, dispatch, server, call, model } = useApp();
+  const host = onHost(model.setup);
   const [agentId, setAgentId] = useState('');
   const [runtime, setRuntime] = useState<RuntimeId>(
-    account === 'claude-code' || account === 'hermes' ? account : 'codex',
+    account === 'claude-code' || (account === 'hermes' && !host) ? account : 'codex',
   );
   const [nodes, setNodes] = useState<{ name: string; target: string }[]>([]);
   const [node, setNode] = useState('');
@@ -222,7 +209,7 @@ function Starters({
     <div className="templates">
       <span className="section-label">START FROM A TEMPLATE</span>
       <div className="template-grid">
-        {TEMPLATES.map((t) => (
+        {TEMPLATES.filter((t) => !t.server || !host).map((t) => (
           <button
             type="button"
             key={t.id}
@@ -253,9 +240,9 @@ function Starters({
             <Icon name="plus" size={18} />
           </span>
           <span className="strong">Blank agent</span>
-          <span className="small muted">No connections and no files. Add access later.</span>
+          <span className="small muted">No connections. Add access later.</span>
           <span className="chips">
-            <span className="chip chip-off">Nothing shared</span>
+            <span className="chip chip-off">No access</span>
           </span>
         </button>
       </div>
@@ -270,7 +257,7 @@ function Starters({
               <span className="small muted">Agent id</span>
               <input
                 value={agentId}
-                placeholder="reviewer"
+                placeholder="assistant"
                 autoFocus
                 onChange={(e) => setAgentId(e.target.value.toLowerCase())}
               />
@@ -303,7 +290,7 @@ function Starters({
                 <select value={runtime} onChange={(e) => setRuntime(e.target.value as RuntimeId)}>
                   <option value="codex">ChatGPT (Codex)</option>
                   <option value="claude-code">Claude (Claude Code)</option>
-                  <option value="hermes">Other provider (Hermes)</option>
+                  {!host && <option value="hermes">Other provider (Hermes)</option>}
                 </select>
               </label>
             )}

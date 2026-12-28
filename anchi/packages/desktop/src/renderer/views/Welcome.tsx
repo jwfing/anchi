@@ -7,12 +7,13 @@ import {
   welcomeStep,
   type WelcomeStep,
 } from '@anchi/core/welcome';
-import type { Notifications, SetupStatus } from '@anchi/protocol';
+import type { Notifications, SandboxPlaceStatus, SetupStatus } from '@anchi/protocol';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BUILDER, useApp } from '../App.tsx';
 import { accountName, Icon } from '../ui.tsx';
 import { message } from '../api.ts';
-import { CodexSignIn, Runtimes, ServerCard } from './Settings.tsx';
+import { onHost } from '../vault.tsx';
+import { CodexSignIn, Runtimes, SandboxPlaces, ServerCard, useSandboxes } from './Settings.tsx';
 
 /**
  * Whether this window finished or skipped the guide for a server: a server switched to later may
@@ -46,6 +47,10 @@ const STAGES: { id: Stage; title: string; covers: WelcomeStep[] }[] = [
 export function stageFor(step: WelcomeStep): Stage | 'done' {
   return step === 'done' ? 'done' : STAGES.find((s) => s.covers.includes(step))!.id;
 }
+
+/** Whether the place tasks go to by default can take one. */
+export const sandboxesReady = (places: SandboxPlaceStatus[]): boolean =>
+  places.some((p) => p.default && !p.problem);
 
 const STARTERS = [
   { label: 'Review a function', text: FIRST_TASK },
@@ -92,10 +97,14 @@ export function WelcomeView({ onFinish }: { onFinish: () => void }) {
     return () => clearInterval(timer);
   }, [status?.preparing, refresh]);
 
-  const agents = model.agents.filter((a) => a.id !== BUILDER);
+  // Roles are not given tasks, so they are no first agent.
+  const agents = model.agents.filter((a) => a.id !== BUILDER && !a.role && !a.peer);
   const step = status ? welcomeStep(status, model.agents, Object.values(model.tasks)) : undefined;
   const stage: Stage | 'done' = server.status !== 'connected' || !step ? 'machine' : stageFor(step);
-  // The three cards: the secure room (with where it runs), an AI account, the first agent.
+  // On this computer tasks run in sandboxes behind Anchi's services; a server has a secure room.
+  const host = status ? onHost(status) : server.name === 'local';
+  const sandboxes = useSandboxes(host && (stage === 'start' || stage === 'runtime'));
+  // The three cards: the services or the secure room (with where it runs), an AI account, the first agent.
   const at = stage === 'done' ? 3 : stage === 'start' ? 2 : stage === 'runtime' ? 1 : 0;
   const state = (n: number) => (n < at ? 'done' : n === at ? 'now' : 'later');
   const where = server.name === 'local' ? 'this computer' : sanitizeLine(server.label);
@@ -130,10 +139,10 @@ export function WelcomeView({ onFinish }: { onFinish: () => void }) {
   const startAgent = async () => {
     if (!status) return;
     const proposal = await act(() =>
-      call('agents.createPreview', { agentId: 'dev', runtime: suggestedRuntime(status) }),
+      call('agents.createPreview', { agentId: 'assistant', runtime: suggestedRuntime(status) }),
     );
     if (!proposal) return;
-    await act(() => call('builder.apply', { proposalId: proposal.id }), '@dev created');
+    await act(() => call('builder.apply', { proposalId: proposal.id }), '@assistant created');
   };
 
   const giveTask = async (text: string) => {
@@ -146,6 +155,20 @@ export function WelcomeView({ onFinish }: { onFinish: () => void }) {
     setView({ kind: 'agent', agentId: agent.id });
   };
 
+  const ready = host ? 'the services run' : 'the secure room is ready';
+  // What keeps this computer from running a task; with sandboxes off, it takes no sign-in either.
+  const off = host && sandboxes.places?.length === 0;
+  const blocked = host && sandboxes.places && !sandboxesReady(sandboxes.places) && (
+    <>
+      <span>Tasks need a place to run first.</span>
+      <SandboxPlaces places={sandboxes.places} />
+      <div className="row">
+        <button type="button" className="btn" onClick={sandboxes.refresh}>
+          Check again
+        </button>
+      </div>
+    </>
+  );
   const mark = (n: number) => (
     <span className={`step-mark step-${state(n)}`}>
       {state(n) === 'done' ? <Icon name="check" size={14} /> : n + 1}
@@ -160,16 +183,16 @@ export function WelcomeView({ onFinish }: { onFinish: () => void }) {
     <main className="main welcome">
       <aside className="welcome-promise">
         <div className="col gap-m">
-          <h1>Agents that work for you, inside a sealed room.</h1>
+          <h1>Agents that work for you, sealed off from your computer.</h1>
           <Promise
             icon="key"
             title="Your accounts stay in a vault"
-            text="Agents use GitHub or Gmail through Anchi. They never see the password or the token."
+            text={`Agents use GitHub or ${host ? 'Slack' : 'Gmail'} through Anchi. They never see the password or the token.`}
           />
           <Promise
             icon="lock"
-            title="Every task runs in its own sealed cell"
-            text="It cannot read your files unless you share a folder with it."
+            title={`Every task runs in ${host ? 'a sandbox of its own' : 'its own sealed cell'}`}
+            text="It cannot read the files on your computer."
           />
           <Promise
             icon="shield"
@@ -188,7 +211,7 @@ export function WelcomeView({ onFinish }: { onFinish: () => void }) {
         <div className="row between">
           <div className="col gap-s">
             <h2 className="welcome-title">Three steps to your first agent</h2>
-            <span className="muted">Nothing here needs a terminal.</span>
+            <span className="muted">Each opens once the one before it is done.</span>
           </div>
           <button type="button" className="btn" onClick={finish}>
             {stage === 'done' ? 'Go to your agents' : 'Skip for now'}
@@ -213,7 +236,15 @@ export function WelcomeView({ onFinish }: { onFinish: () => void }) {
           {mark(0)}
           <div className="col grow gap-s min0">
             <div className="row between">
-              <h3>{at > 0 ? 'The secure room is ready' : 'Set up the secure room'}</h3>
+              <h3>
+                {host
+                  ? at > 0
+                    ? 'Anchi’s services are running'
+                    : 'Start Anchi’s services'
+                  : at > 0
+                    ? 'The secure room is ready'
+                    : 'Set up the secure room'}
+              </h3>
               {lines.length > 0 && (
                 <button type="button" className="link small" onClick={() => setDetails(!details)}>
                   {details ? 'Hide details' : 'Show details'}
@@ -228,7 +259,9 @@ export function WelcomeView({ onFinish }: { onFinish: () => void }) {
               </span>
             ) : at > 0 ? (
               <span className="small muted">
-                The sealed space agents run in, and the vault that holds your accounts, on {where}.
+                {host
+                  ? 'The gatekeeper between your agents and the network, and the vault that holds your accounts, on this computer.'
+                  : `The sealed space agents run in, and the vault that holds your accounts, on ${where}.`}
               </span>
             ) : status?.host?.missing.length ? (
               <>
@@ -244,11 +277,13 @@ export function WelcomeView({ onFinish }: { onFinish: () => void }) {
               status && (
                 <>
                   <span className="small muted">
-                    {nextSetupAction(status) === 'vm-start'
-                      ? 'The secure room is stopped. Setting up starts it.'
-                      : nextSetupAction(status) === 'install'
-                        ? `Installs the sealed space agents run in, the vault and the gatekeeper on ${where}. The first time takes several minutes.`
-                        : 'Unlocks the vault that holds your accounts.'}
+                    {host && ['vm-start', 'install'].includes(nextSetupAction(status) ?? '')
+                      ? 'Starts the gatekeeper between your agents and the network, and the vault, on this computer.'
+                      : nextSetupAction(status) === 'vm-start'
+                        ? 'The secure room is stopped. Setting up starts it.'
+                        : nextSetupAction(status) === 'install'
+                          ? `Installs the sealed space agents run in, the vault and the gatekeeper on ${where}. The first time takes several minutes.`
+                          : 'Unlocks the vault that holds your accounts.'}
                   </span>
                   <div className="row gap">
                     <button
@@ -260,7 +295,7 @@ export function WelcomeView({ onFinish }: { onFinish: () => void }) {
                       {preparing || status.preparing ? 'Setting up…' : 'Set up'}
                     </button>
                     <span className="small muted">
-                      Anchi asks once before it installs anything.
+                      Anchi asks once before it {host ? 'starts them' : 'installs anything'}.
                     </span>
                   </div>
                   {(preparing || status.preparing) && (
@@ -309,20 +344,22 @@ export function WelcomeView({ onFinish }: { onFinish: () => void }) {
             <span className="small muted">
               {at < 1
                 ? preparing || status?.preparing
-                  ? 'Claude and other providers are available as soon as the secure room is ready.'
-                  : 'Available as soon as the secure room is ready.'
-                : 'Agents think with an account you already have: ChatGPT, Claude, or any OpenAI-compatible provider. One is enough.'}
+                  ? `Claude and other providers are available as soon as ${ready}.`
+                  : `Available as soon as ${ready}.`
+                : `Agents think with an account you already have: ChatGPT${host ? ' or Claude' : ', Claude, or any OpenAI-compatible provider'}. One is enough.`}
             </span>
             {at === 0 && status && (preparing || status.preparing) && (
               <div className="col gap-s">
                 <span className="small">
-                  While the secure room is being set up, you can already sign in to ChatGPT. Anchi
-                  stores the login in the vault as soon as it exists.
+                  While {host ? 'the services start' : 'the secure room is being set up'}, you can
+                  already sign in to ChatGPT. Anchi stores the login in the vault as soon as it
+                  exists.
                 </span>
                 <CodexSignIn server={server.name} connected={false} onDone={refresh} />
               </div>
             )}
-            {at === 1 && status && (
+            {at === 1 && off && blocked}
+            {at === 1 && !off && status && (
               <>
                 <Runtimes status={status} server={server.name} onChange={refresh} />
                 {runtimeReady(status) && (
@@ -352,36 +389,40 @@ export function WelcomeView({ onFinish }: { onFinish: () => void }) {
             </h3>
             {at < 2 && (
               <span className="small muted">
-                Pick a ready-made agent and give it a first task. No folder or account is shared.
+                Make an agent and give it a first task. It gets none of your accounts.
               </span>
             )}
+            {at === 2 && blocked}
             {at === 2 &&
               status &&
               (agents.length ? (
-                <>
-                  <span className="small muted">
-                    Each runs in its own cell and shows up in the agent's conversation.
-                  </span>
-                  <div className="starters">
-                    {STARTERS.map((s) => (
-                      <button
-                        type="button"
-                        key={s.label}
-                        className="starter"
-                        onClick={() => void giveTask(s.text)}
-                      >
-                        <span className="strong">{s.label}</span>
-                        <span className="small muted">{s.text.split('\n')[0]}</span>
-                      </button>
-                    ))}
-                  </div>
-                </>
+                blocked ? null : (
+                  <>
+                    <span className="small muted">
+                      Each runs in its own {host ? 'sandbox' : 'cell'} and shows up in the agent's
+                      conversation.
+                    </span>
+                    <div className="starters">
+                      {STARTERS.map((s) => (
+                        <button
+                          type="button"
+                          key={s.label}
+                          className="starter"
+                          onClick={() => void giveTask(s.text)}
+                        >
+                          <span className="strong">{s.label}</span>
+                          <span className="small muted">{s.text.split('\n')[0]}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )
               ) : (
                 <>
                   <span className="small muted">
-                    @dev thinks with {accountName(suggestedRuntime(status))}, with no connections
-                    and no access to your files. Change it later, or describe other agents under New
-                    agent.
+                    @assistant thinks with {accountName(suggestedRuntime(status))}, with no
+                    connections and no access to your files. Change it later, or describe other
+                    agents under New agent.
                   </span>
                   <div className="row">
                     <button
@@ -389,7 +430,7 @@ export function WelcomeView({ onFinish }: { onFinish: () => void }) {
                       className="btn btn-primary"
                       onClick={() => void startAgent()}
                     >
-                      Create @dev
+                      Create @assistant
                     </button>
                   </div>
                 </>
@@ -408,7 +449,7 @@ export function WelcomeView({ onFinish }: { onFinish: () => void }) {
             <span className="strong">Keep a copy of your recovery key</span>
             <span className="small">
               <span className="mono">~/.config/anchi/vault.key</span> on {where} is the only way to
-              read the accounts you connect. Back it up once the secure room is set up.
+              read the accounts you connect. Back it up once {ready}.
             </span>
           </span>
         </div>

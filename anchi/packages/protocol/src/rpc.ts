@@ -313,6 +313,18 @@ export interface HostStatus {
   connectors: string[];
 }
 
+/** One place this daemon makes task sandboxes in, as `sandboxes` in settings.yaml names them. */
+export interface SandboxPlaceStatus {
+  place: 'local' | 'remote';
+  backend: 'sbx' | 'instabox';
+  /** Tasks run here when neither their agent's or role's entry nor a conductor says otherwise. */
+  default: boolean;
+  /** Agents and roles whose tasks run here by their own entry. */
+  agents: string[];
+  /** Why no sandbox can be made here now, with what to do; absent when it is ready. */
+  problem?: string;
+}
+
 /** Secret-bearing connector input. Values travel only daemon → guest stdin → vault. */
 export type ConnectorSecret =
   | { id: TokenConnectorId; token: string }
@@ -499,10 +511,14 @@ export interface Inventory {
     connected: boolean | null;
     /** Gmail and Drive: names of the connected accounts, for an agent's `accounts:`. */
     accounts?: string[];
+    /** Agents that run on this machine cannot use it: it needs a remote server. */
+    unsupported?: true;
   }[];
   /** Runtimes an agent can run on; `connected` is null when the VM could not be asked. */
-  runtimes: { id: RuntimeId; connected: boolean | null }[];
+  runtimes: { id: RuntimeId; connected: boolean | null; unsupported?: true }[];
   agents: string[];
+  /** Ids of the roles; an agent of the same id hides the role. */
+  roles?: string[];
   peerAgents?: { id: string; name: string; machine: string; online: boolean }[];
   images: string[];
   /** Ids of the high-risk operations an agent can do without approval (`highRisk.disable`). */
@@ -874,6 +890,8 @@ export interface Methods {
   'setup.run': [{ action: SetupAction }, SetupStatus];
   /** The host placement (`placement: host` daemons only; others refuse all three). */
   'host.status': [Record<string, never>, HostStatus];
+  /** Asks each place whether it can make sandboxes now. Empty: none here, or this is a server. */
+  'sandboxes.status': [Record<string, never>, SandboxPlaceStatus[]];
   /**
    * Writes the sandbox and trust settings of Claude Code and Codex and the shims, after the
    * user confirmed in a dialog; refuses settings Anchi did not write. Needs the proxy running.

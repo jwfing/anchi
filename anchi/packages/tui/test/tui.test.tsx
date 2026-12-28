@@ -2694,6 +2694,8 @@ describe('onboarding and team state', () => {
       expect(welcomeStep(setup, [], [])).toBe('agent');
       expect(welcomeStep(setup, [agent('dev', { runtime })], [])).toBe('task');
       expect(welcomeStep(setup, [agent('dev')], [])).toBe('runtime');
+      // A role that has tasks is listed, but is no agent of the user's.
+      expect(welcomeStep(setup, [agent('dev', { runtime, role: true })], [])).toBe('agent');
       const p = {
         id: 'p-starter',
         agentId: 'dev',

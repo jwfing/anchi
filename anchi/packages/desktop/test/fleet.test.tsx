@@ -304,14 +304,14 @@ describe('one sidebar', () => {
     expect(out).not.toContain('team-host');
     expect(out).not.toContain('Agents on local');
     expect(out).toContain('>Protected<');
-    expect(out).toContain('This computer · 1 agent sealed');
+    expect(out).toContain('This computer · 1 agent');
   });
 
   it('groups agents by machine and counts connections once there are several', () => {
     const out = sidebar([local, remote], 2);
     expect(out.match(/class="team-host"/g)).toHaveLength(2);
     expect(out).toContain('Agents on newuser');
-    expect(out).toContain('1/2 machines · 1 agent sealed');
+    expect(out).toContain('1/2 machines · 1 agent');
     expect(out).not.toContain('This computer ·');
     expect(out).toContain('aria-label="Needs you, 2 waiting"');
   });
@@ -530,16 +530,38 @@ describe('secure room notices', () => {
     expect(out).not.toContain('>Protected<');
   });
 
+  it('speaks of services, not of a room, on this computer', () => {
+    const setup = { placement: 'host', vm: 'stopped', installed: true, vaultUnlocked: false };
+    const fleet = { local: { ...EMPTY_MODEL, agents: [agent], setup: setup as never } };
+    expect(attention(fleet, [local], null).notices).toMatchObject([{ kind: 'room', host: true }]);
+    const checks = startChecklist({ status: 'connected' } as never, setup as never, 1);
+    expect(checks[1]).toMatchObject({ title: 'Anchi’s services', status: 'Stopped' });
+    const out = renderToStaticMarkup(
+      <Sidebar
+        fleet={fleet}
+        connections={[local]}
+        selected="local"
+        view={{ kind: 'inbox' }}
+        waiting={1}
+        setView={() => {}}
+        onSelect={() => {}}
+        onBuilder={() => {}}
+      />,
+    );
+    expect(out).toContain('>Services stopped<');
+    expect(out).not.toMatch(/secure room/i);
+  });
+
   it('leaves a machine that was never set up to the guide', () => {
     expect(kinds({ vm: 'missing', installed: false, vaultUnlocked: false })).toEqual([]);
   });
 });
 
-it('says the secure room is not running instead of passing on a command to run', () => {
+it('says the services are not running instead of passing on a command to run', () => {
   const raw =
     "Error invoking remote method 'anchi:call': Error: GUEST_UNAVAILABLE: sudo: a password is required";
   expect(message(new Error(raw))).toBe(
-    'The secure room is not running, so this cannot be read or changed now. Start it from Needs you.',
+    'Anchi’s services are not running there, so this cannot be read or changed now. Start them from Needs you.',
   );
   expect(
     message(

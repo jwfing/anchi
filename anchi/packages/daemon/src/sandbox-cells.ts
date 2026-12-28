@@ -23,6 +23,8 @@ import type { ControlClient } from '@anchi/host-services/client';
 import { abandon, feed, GuestError, NAME, within } from './guest.ts';
 import { REPO_ROOT } from './host.ts';
 import { HOST_SERVICE_CONNECTORS } from '@anchi/core';
+import type { SandboxPlaceStatus } from '@anchi/protocol';
+import { startHint } from './cell.ts';
 import { type HostPaths, PROXY_CONNECTORS } from './host-placement.ts';
 import {
   type RunningSandbox,
@@ -218,6 +220,27 @@ export class SandboxCells {
     const { settings } = this.opts;
     const named = new Set([settings.default, ...Object.values(settings.agents)]);
     return BACKENDS.filter((b) => named.has(b));
+  }
+
+  /** Whether each place can make sandboxes now, and which agents' tasks go there. */
+  async status(): Promise<SandboxPlaceStatus[]> {
+    const { settings } = this.opts;
+    return Promise.all(
+      this.enabled().map(async (backend) => {
+        const problem = await this.backends[backend].check().then(
+          () => undefined,
+          (err: unknown) =>
+            startHint(err instanceof GuestError ? err.code : '') ?? (err as Error).message,
+        );
+        return {
+          place: placeOf(backend),
+          backend,
+          default: settings.default === backend,
+          agents: Object.keys(settings.agents).filter((id) => settings.agents[id] === backend),
+          ...(problem ? { problem } : {}),
+        };
+      }),
+    );
   }
 
   places(): SandboxPlace[] {

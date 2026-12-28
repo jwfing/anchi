@@ -13,6 +13,7 @@ import { useApp } from '../App.tsx';
 import { ConnectorLogo, connectorName } from '../logos.tsx';
 import { plainWords } from '../access.ts';
 import { accountName, Icon, runtimeName } from '../ui.tsx';
+import { onHost } from '../vault.tsx';
 import { Diff } from './Builder.tsx';
 import { DeleteAgentAction } from './DeleteAgent.tsx';
 
@@ -31,7 +32,7 @@ export function settingsPatch(current: AgentSettingValues, draft: AgentSettingVa
 
 /** An agent's editable settings: edit, review the change to its file, apply. */
 /**
- * `access` shows what the agent can reach (connections, folders, teammates) beside the same
+ * `access` shows what the agent can reach (connections, teammates) beside the same
  * settings in plain words; `advanced` shows the rest. Both edit one draft, so a change made in
  * one is still there in the other, and is reviewed and applied the same way.
  */
@@ -42,7 +43,7 @@ export function AgentSettingsView({
   agentId: string;
   part: 'access' | 'advanced';
 }) {
-  const { act, server, call } = useApp();
+  const { act, server, call, model } = useApp();
   const [settings, setSettings] = useState<AgentSettings>();
   const [draft, setDraft] = useState<AgentSettingValues>();
   const [review, setReview] = useState<AgentUpdate>();
@@ -105,8 +106,8 @@ export function AgentSettingsView({
               <strong>{sanitizeLine(fixed.execution.server)}</strong>.
             </p>
             <p>
-              Manage its AI account, instructions, connections, skills, folders and security policy
-              on that machine. Its credentials stay there.
+              Manage its AI account, instructions, connections, skills and security policy on that
+              machine. Its credentials stay there.
             </p>
             <p>That machine’s agent must also be allowed the teammates selected here.</p>
             <p className="small muted">
@@ -126,36 +127,42 @@ export function AgentSettingsView({
                     <p className="small muted">
                       Accounts this agent may act through. It never sees the password or token.
                     </p>
-                    {inventory.connectors.map((c) => (
-                      <label key={c.id} className="check-row">
-                        <input
-                          type="checkbox"
-                          checked={draft.connectors.includes(c.id)}
-                          onChange={() => edit({ connectors: toggle(draft.connectors, c.id) })}
-                        />
-                        <ConnectorLogo id={c.id} />
-                        <span className="strong">{connectorName(c.id)}</span>
-                        <span className="small muted grow">
-                          {c.connected === false ? 'not connected yet: connect it in Settings' : ''}
-                        </span>
-                        {draft.approvals && draft.connectors.includes(c.id) && (
-                          <select
-                            className="row-select"
-                            aria-label={`${connectorName(c.id)} writes`}
-                            value={draft.approvals[c.id] ?? ''}
-                            onChange={(e) => {
-                              const { [c.id]: _, ...rest } = draft.approvals ?? {};
-                              const mode = e.target.value as 'ask' | 'auto' | '';
-                              edit({ approvals: mode ? { ...rest, [c.id]: mode } : rest });
-                            }}
-                          >
-                            <option value="">Writes: the default</option>
-                            <option value="ask">Writes: ask me first</option>
-                            <option value="auto">Writes: without asking</option>
-                          </select>
-                        )}
-                      </label>
-                    ))}
+                    {inventory.connectors
+                      .filter((c) => !c.unsupported || current.connectors.includes(c.id))
+                      .map((c) => (
+                        <label key={c.id} className="check-row">
+                          <input
+                            type="checkbox"
+                            checked={draft.connectors.includes(c.id)}
+                            onChange={() => edit({ connectors: toggle(draft.connectors, c.id) })}
+                          />
+                          <ConnectorLogo id={c.id} />
+                          <span className="strong">{connectorName(c.id)}</span>
+                          <span className="small muted grow">
+                            {c.unsupported
+                              ? 'works on a remote server only: tasks fail here'
+                              : c.connected === false
+                                ? 'not connected yet: connect it in Settings'
+                                : ''}
+                          </span>
+                          {draft.approvals && draft.connectors.includes(c.id) && (
+                            <select
+                              className="row-select"
+                              aria-label={`${connectorName(c.id)} writes`}
+                              value={draft.approvals[c.id] ?? ''}
+                              onChange={(e) => {
+                                const { [c.id]: _, ...rest } = draft.approvals ?? {};
+                                const mode = e.target.value as 'ask' | 'auto' | '';
+                                edit({ approvals: mode ? { ...rest, [c.id]: mode } : rest });
+                              }}
+                            >
+                              <option value="">Writes: the default</option>
+                              <option value="ask">Writes: ask me first</option>
+                              <option value="auto">Writes: without asking</option>
+                            </select>
+                          )}
+                        </label>
+                      ))}
                   </section>
                 </>
               )}
@@ -256,12 +263,18 @@ export function AgentSettingsView({
                     value={draft.runtime}
                     onChange={(e) => edit({ runtime: e.target.value as RuntimeId })}
                   >
-                    {inventory.runtimes.map((r) => (
-                      <option key={r.id} value={r.id}>
-                        {accountName(r.id)} ({runtimeName(r.id)})
-                        {r.connected === false ? ' · not set up' : ''}
-                      </option>
-                    ))}
+                    {inventory.runtimes
+                      .filter((r) => !r.unsupported || r.id === current.runtime)
+                      .map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {accountName(r.id)} ({runtimeName(r.id)})
+                          {r.unsupported
+                            ? ' · remote server only'
+                            : r.connected === false
+                              ? ' · not set up'
+                              : ''}
+                        </option>
+                      ))}
                   </select>
                 </label>
                 <label className="field">
@@ -349,7 +362,11 @@ export function AgentSettingsView({
             </section>
 
             {draft.triggers && (
-              <Schedules value={draft.triggers} onChange={(triggers) => edit({ triggers })} />
+              <Schedules
+                value={draft.triggers}
+                polls={!onHost(model.setup)}
+                onChange={(triggers) => edit({ triggers })}
+              />
             )}
 
             {draft.egress !== undefined ? (
@@ -622,11 +639,14 @@ export const SCHEDULE_PRESETS: [string, string][] = [
  * The triggers that start tasks without the user: a schedule (a preset or its cron expression,
  * and what to do), or a check for new GitHub or Linear issues with what to do for each.
  */
-function Schedules({
+export function Schedules({
   value,
+  polls = true,
   onChange,
 }: {
   value: TriggerSetting[];
+  /** Whether checks for new items run on this machine. */
+  polls?: boolean;
   onChange: (next: TriggerSetting[]) => void;
 }) {
   const set = (i: number, next: TriggerSetting) =>
@@ -686,6 +706,11 @@ function Schedules({
           </div>
         ) : (
           <div key={i} className="schedule">
+            {!polls && (
+              <span className="small tone-warn">
+                Checks for new items run on a remote server only. This one does nothing here.
+              </span>
+            )}
             <div className="row gap wrap">
               <label className="field">
                 <span className="sr-only">New items of</span>
@@ -783,16 +808,21 @@ function Schedules({
         >
           Add a schedule
         </button>
-        <button
-          type="button"
-          className="btn btn-small"
-          disabled={value.length >= 20}
-          onClick={() =>
-            onChange([...value, { poll: { type: 'github-issues', query: '' }, text: '', every: 5 }])
-          }
-        >
-          Add a check for new items
-        </button>
+        {polls && (
+          <button
+            type="button"
+            className="btn btn-small"
+            disabled={value.length >= 20}
+            onClick={() =>
+              onChange([
+                ...value,
+                { poll: { type: 'github-issues', query: '' }, text: '', every: 5 },
+              ])
+            }
+          >
+            Add a check for new items
+          </button>
+        )}
       </div>
     </section>
   );

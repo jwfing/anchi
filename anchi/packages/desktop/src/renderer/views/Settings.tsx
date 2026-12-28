@@ -6,6 +6,7 @@ import {
   type ConnectorId,
   type HostStatus,
   type Notifications,
+  type SandboxPlaceStatus,
   type ServiceConnectorId,
   type ServiceConnectorStatus,
   type SetupStatus,
@@ -24,7 +25,7 @@ import { ConnectorLogo, connectorName } from '../logos.tsx';
 import { count } from '../format.ts';
 import { Icon, Modal } from '../ui.tsx';
 import { guideUrl, needsOAuthApp, TOKEN_SOURCE } from '../guides.ts';
-import { onVaultUnlocked, vaultLocked, VaultLockedCard } from '../vault.tsx';
+import { onHost, onVaultUnlocked, vaultLocked, VaultLockedCard } from '../vault.tsx';
 
 /** The sections of Settings, in the order of its navigation. */
 export const SETTINGS_SECTIONS = [
@@ -227,9 +228,12 @@ export function Security({ status, onChange }: { status: SetupStatus; onChange: 
           </dl>
         </section>
       )}
-      {status.placement === 'host' ? (
-        <HostPlacementCard status={status} busy={busy} onRepair={repair} lines={lines} />
-      ) : null}
+      {onHost(status) && (
+        <>
+          <SandboxesCard />
+          <HostPlacementCard status={status} busy={busy} onRepair={repair} lines={lines} />
+        </>
+      )}
       <section className="card" hidden={status.placement === 'host'}>
         <div className="row between">
           <h2>Secure room</h2>
@@ -418,7 +422,9 @@ function About({ status }: { status?: SetupStatus }) {
           <dt>{sanitizeLine(server.label)}</dt>
           <dd>
             {server.version ? `Anchi ${sanitizeLine(server.version)}` : 'version not reported'}
-            {status?.guestVersion ? ` · secure room ${sanitizeLine(status.guestVersion)}` : ''}
+            {status?.guestVersion && !onHost(status)
+              ? ` · secure room ${sanitizeLine(status.guestVersion)}`
+              : ''}
           </dd>
         </dl>
         {update && (
@@ -721,8 +727,7 @@ export function ServerCard() {
             )}
             {node.upgrading && (
               <p className="small muted machine-error">
-                Upgrading Anchi, then updating the secure room’s parts. Tasks can start again when
-                it finishes.
+                Upgrading Anchi and its parts. Tasks can start again when it finishes.
               </p>
             )}
             {node.newer && node.install === 'source' && (
@@ -1003,7 +1008,7 @@ const RUNTIMES: Record<
   codex: {
     name: 'Codex',
     account: 'ChatGPT',
-    note: "Or import the server machine's own Codex login (codex login).",
+    note: "Or import that machine's own Codex login (codex login).",
     save: (call, _, server) =>
       call('setup.importCodex').catch((err: unknown) => {
         throw new Error(codexLoginHelp(message(err), server) ?? message(err));
@@ -1087,62 +1092,67 @@ export function Runtimes({
   return (
     <section className="accounts">
       <div className="grid3">
-        {(Object.keys(RUNTIMES) as RuntimeId[]).map((id) => {
-          const rt = RUNTIMES[id];
-          const { ok, detail } = runtimeState(status, id);
-          return (
-            <div key={id} className="runtime">
-              <div className="row between">
-                <span className="strong">
-                  {rt.account} <span className="small muted normal">· {rt.name}</span>
-                </span>
-                <span className={`tag ${ok ? 'tag-ok' : 'tag-off'}`}>
-                  {ok ? 'Connected' : 'Not set up'}
-                </span>
-              </div>
-              <span className="small muted">{sanitizeLine(detail)}</span>
-              {id === 'codex' && <CodexSignIn server={server} connected={ok} onDone={onChange} />}
-              {id === 'claude' && <ClaudeSignIn server={server} connected={ok} onDone={onChange} />}
-              <button
-                type="button"
-                className="btn btn-small runtime-action"
-                ref={(el) => void (el ? buttons.current.set(id, el) : buttons.current.delete(id))}
-                aria-expanded={rt.fields ? open === id : undefined}
-                aria-controls={rt.fields ? `runtime-${id}` : undefined}
-                onClick={() => {
-                  if (rt.fields) return setOpen(open === id ? undefined : id);
-                  void act(() => rt.save(call, {}, server), `${rt.name} connected`).then(
-                    (r) => r && onChange(),
-                  );
-                }}
-              >
-                {open === id
-                  ? 'Cancel'
-                  : id === 'codex'
-                    ? 'Import Codex login'
-                    : id === 'claude'
-                      ? 'Paste a token or API key'
-                      : ok
-                        ? 'Replace'
-                        : 'Set up'}
-              </button>
-              {!rt.fields && <span className="small muted">{rt.note}</span>}
-              {rt.fields && open === id && (
-                <SecretForm
-                  id={`runtime-${id}`}
-                  fields={rt.fields}
-                  note={rt.note}
-                  submit={async (v) => {
-                    await rt.save(call, v, server);
-                    setOpen(undefined);
-                    onChange();
+        {(Object.keys(RUNTIMES) as RuntimeId[])
+          // Hermes agents run on a remote server only.
+          .filter((id) => id !== 'hermes' || !onHost(status) || status.hermes?.connected)
+          .map((id) => {
+            const rt = RUNTIMES[id];
+            const { ok, detail } = runtimeState(status, id);
+            return (
+              <div key={id} className="runtime">
+                <div className="row between">
+                  <span className="strong">
+                    {rt.account} <span className="small muted normal">· {rt.name}</span>
+                  </span>
+                  <span className={`tag ${ok ? 'tag-ok' : 'tag-off'}`}>
+                    {ok ? 'Connected' : 'Not set up'}
+                  </span>
+                </div>
+                <span className="small muted">{sanitizeLine(detail)}</span>
+                {id === 'codex' && <CodexSignIn server={server} connected={ok} onDone={onChange} />}
+                {id === 'claude' && (
+                  <ClaudeSignIn server={server} connected={ok} onDone={onChange} />
+                )}
+                <button
+                  type="button"
+                  className="btn btn-small runtime-action"
+                  ref={(el) => void (el ? buttons.current.set(id, el) : buttons.current.delete(id))}
+                  aria-expanded={rt.fields ? open === id : undefined}
+                  aria-controls={rt.fields ? `runtime-${id}` : undefined}
+                  onClick={() => {
+                    if (rt.fields) return setOpen(open === id ? undefined : id);
+                    void act(() => rt.save(call, {}, server), `${rt.name} connected`).then(
+                      (r) => r && onChange(),
+                    );
                   }}
-                  onCancel={() => close(id)}
-                />
-              )}
-            </div>
-          );
-        })}
+                >
+                  {open === id
+                    ? 'Cancel'
+                    : id === 'codex'
+                      ? 'Import Codex login'
+                      : id === 'claude'
+                        ? 'Paste a token or API key'
+                        : ok
+                          ? 'Replace'
+                          : 'Set up'}
+                </button>
+                {!rt.fields && <span className="small muted">{rt.note}</span>}
+                {rt.fields && open === id && (
+                  <SecretForm
+                    id={`runtime-${id}`}
+                    fields={rt.fields}
+                    note={rt.note}
+                    submit={async (v) => {
+                      await rt.save(call, v, server);
+                      setOpen(undefined);
+                      onChange();
+                    }}
+                    onCancel={() => close(id)}
+                  />
+                )}
+              </div>
+            );
+          })}
       </div>
     </section>
   );
@@ -1628,9 +1638,15 @@ export function Services({
       'sign-in opened in your browser',
     );
   };
+  // Only Slack's service runs beside task sandboxes; the others need a remote server. One that
+  // was connected here stays, so that it can be disconnected.
+  const host = onHost(status);
+  const usable = (s: ServiceConnectorStatus) =>
+    !host || s.id === 'slack' || disconnectable(s).length > 0;
+  const elsewhere = status.services.filter((s) => !usable(s)).map((s) => connectorName(s.id));
   return (
     <Group bare={bare} title="Services" note="act for agents, writes auto or ask">
-      {status.services.map((s) => {
+      {status.services.filter(usable).map((s) => {
         const tokenLabel = TOKEN_LABEL[s.id];
         const targets = disconnectable(s);
         // Several Google accounts each get a row of their own under the service's.
@@ -1755,14 +1771,102 @@ export function Services({
           </div>
         );
       })}
+      {elsewhere.length > 0 && (
+        <p className="small muted">
+          {elsewhere.join(', ')}: for agents on a remote server only. Add one under Machines.
+        </p>
+      )}
     </Group>
   );
 }
 
-/** A card with its heading, or only its rows when another card holds them. */
+const PLACE: Record<SandboxPlaceStatus['place'], { title: string; about: string }> = {
+  local: { title: 'This computer', about: 'Docker Sandboxes' },
+  remote: { title: 'Remote machines', about: 'instabox, billed to your account' },
+};
+
+/** The places tasks can run in, asked again on demand; undefined until the first answer. */
+export function useSandboxes(active = true) {
+  const { call, server } = useApp();
+  const [places, setPlaces] = useState<SandboxPlaceStatus[]>();
+  const [error, setError] = useState('');
+  const refresh = useCallback(() => {
+    setPlaces(undefined);
+    setError('');
+    void call('sandboxes.status').then(setPlaces, (err) => setError(sanitizeLine(message(err))));
+  }, [call]);
+  useEffect(() => {
+    if (active && server.status === 'connected') refresh();
+  }, [active, server.status, refresh]);
+  return { places, error, refresh };
+}
+
+export function SandboxPlaces({ places }: { places: SandboxPlaceStatus[] }) {
+  if (!places.length)
+    return (
+      <div className="banner banner-warn">
+        Off: agents cannot run on this computer yet. Add{' '}
+        <span className="mono">sandboxes: sbx</span> (this computer) or{' '}
+        <span className="mono">sandboxes: instabox</span> (remote machines) to{' '}
+        <span className="mono">~/.anchi/settings.yaml</span>, then restart the background service
+        with <span className="mono">anchi daemon stop</span> and{' '}
+        <span className="mono">anchi daemon start</span>.
+      </div>
+    );
+  return (
+    <>
+      {places.map((p) => (
+        <div key={p.place} className="col gap-xs sandbox-place">
+          <div className="row gap">
+            <span className="strong">{PLACE[p.place].title}</span>
+            <span className="small muted grow">{PLACE[p.place].about}</span>
+            {p.default && <span className="tag tag-off">Default</span>}
+            <span className={`tag ${p.problem ? 'tag-warn' : 'tag-ok'}`}>
+              {p.problem ? 'Not ready' : 'Ready'}
+            </span>
+          </div>
+          {p.problem && <span className="small tone-warn">{sanitizeLine(p.problem)}</span>}
+          {p.agents.length > 0 && (
+            <span className="small muted">
+              Tasks of {p.agents.map((id) => `@${sanitizeLine(id)}`).join(', ')} run here unless
+              their conductor chooses otherwise.
+            </span>
+          )}
+        </div>
+      ))}
+    </>
+  );
+}
+
+/** Where this computer's agents run: each task in a sandbox of its own, here or remote. */
+function SandboxesCard() {
+  const { places, error, refresh } = useSandboxes();
+  return (
+    <section className="card">
+      <div className="row between">
+        <h2>Task sandboxes</h2>
+        <button type="button" className="btn btn-small" onClick={refresh}>
+          Check again
+        </button>
+      </div>
+      <p className="small muted">
+        Every task runs in a sandbox of its own, which is deleted with its files ten idle minutes
+        after its last turn.
+      </p>
+      {error && <div className="banner banner-error">{error}</div>}
+      {places ? (
+        <SandboxPlaces places={places} />
+      ) : (
+        !error && <p className="small muted">Checking…</p>
+      )}
+    </section>
+  );
+}
+
 /**
- * A daemon without a VM (`ANCHI_GUEST=host`): Anchi's proxy, vault and approvals for the user's
- * own Claude Code and Codex sessions. Enabling writes their settings after a system dialog.
+ * A daemon on the user's own computer: Anchi's proxy, vault and approvals, which its tasks'
+ * sandboxes use, and the user's own Claude Code and Codex sessions when they are enabled.
+ * Enabling writes their settings after a system dialog.
  */
 export function HostPlacementCard({
   status,
@@ -1798,8 +1902,8 @@ export function HostPlacementCard({
   return (
     <section className="card">
       <div className="row between">
-        <h2>This computer, no secure room</h2>
-        <span className={`tag ${host?.enabled && ready ? 'tag-ok' : 'tag-off'}`}>
+        <h2>Anchi’s services</h2>
+        <span className={`tag ${ready ? 'tag-ok' : 'tag-off'}`}>
           {!host
             ? '…'
             : !host.installed
@@ -1807,14 +1911,14 @@ export function HostPlacementCard({
               : !host.running
                 ? 'Stopped'
                 : host.enabled
-                  ? 'Protecting your sessions'
-                  : 'Ready'}
+                  ? 'Running · your sessions too'
+                  : 'Running'}
         </span>
       </div>
       <p className="small muted">
-        Your own claude and codex sessions reach the network through Anchi, inside their sandboxes:
-        connected credentials stay in the vault and high-risk writes wait for you. Nothing runs in a
-        virtual machine, so no agent tasks start here.
+        The gatekeeper every task sandbox reaches the network through: it adds your credentials and
+        holds risky writes for you. Enable it for your own claude and codex sessions in the terminal
+        too, and they get the same protection.
       </p>
       {host ? (
         <dl className="facts">
@@ -1863,11 +1967,11 @@ export function HostPlacementCard({
           disabled={working || !host || (!host.enabled && !ready)}
           onClick={() => void toggle()}
         >
-          {host?.enabled ? 'Disable' : 'Enable'}
+          {host?.enabled ? 'Disable for my sessions' : 'Enable for my sessions'}
         </button>
         <span className="small muted">
-          Installs the proxy and unlocks the vault; Enable writes the sessions’ settings. Asks
-          first.
+          Check & repair starts the services and unlocks the vault; Enable writes the settings of
+          Claude Code and Codex. Both ask first.
         </span>
       </div>
       {(busy || lines.length > 0) && (
@@ -1879,6 +1983,7 @@ export function HostPlacementCard({
   );
 }
 
+/** A card with its heading, or only its rows when another card holds them. */
 function Group({
   bare,
   title,

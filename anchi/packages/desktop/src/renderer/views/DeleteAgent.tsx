@@ -178,9 +178,7 @@ export function DeletionDetails({ preview: p }: { preview: AgentDeletionPreview 
           {p.tasks} tasks and {p.delegated} delegated tasks, including their transcripts.
         </li>
         <li>{p.triggers} triggers and their stored state.</li>
-        <li>
-          Its files and sessions in the secure room, its installed skills and its policy rules.
-        </li>
+        <li>Its files and sessions where it runs, its installed skills and its policy rules.</li>
       </ul>
       {p.running > 0 && (
         <p className="banner banner-warn">
