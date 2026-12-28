@@ -123,6 +123,8 @@ export class PeerTasks {
   private localRef(id: string): string {
     const own = this.opts.network.identity();
     const agent = own.agents.find((a) => a.id === id);
+    // A role is not offered to other machines: this only names it in its task's lineage.
+    if (!agent && this.opts.hub.isRole(id)) return `${own.node}/${id}/${'0'.repeat(16)}`;
     if (!agent) throw new Error('PEER_AGENT_UNAVAILABLE');
     return `${own.node}/${id}/${agent.generation}`;
   }

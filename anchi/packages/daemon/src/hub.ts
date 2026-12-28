@@ -213,7 +213,7 @@ export class Hub extends EventEmitter<HubEvents> {
   }
 
   /** An agent of the same id hides a role. */
-  private isRole(id: string): boolean {
+  isRole(id: string): boolean {
     return (
       !this.opts.builtins?.some((a) => a.id === id) &&
       !listAgentIds(this.opts.layout).includes(id) &&
