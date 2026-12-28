@@ -46,6 +46,8 @@ const patchSchema = z.strictObject({
     .optional(),
   skills: field.skills,
   delegates: field.delegates,
+  roles: field.roles,
+  keepFiles: field.keepFiles,
   connectors: z.array(connectorSchema).max(connectorSchema.options.length).optional(),
   highRisk: z.strictObject({ disable: z.array(highRiskIdSchema).max(30) }).optional(),
   approvals: field.approvals,
@@ -69,11 +71,12 @@ export const BUILDER_PATCH_FIELDS = PATCH_FIELDS.filter(
 export function parsePatch(raw: unknown): AgentPatch {
   const parsed = patchSchema.safeParse(raw);
   if (!parsed.success) throw new Error(`invalid settings: ${z.prettifyError(parsed.error)}`);
-  const { skills, delegates, connectors, highRisk } = parsed.data;
+  const { skills, delegates, roles, connectors, highRisk } = parsed.data;
   const unique = (l?: string[]) => !l || new Set(l).size === l.length;
   if (
     !unique(skills) ||
     !unique(delegates) ||
+    !unique(roles) ||
     !unique(connectors) ||
     !unique(highRisk?.disable) ||
     !unique(parsed.data.egress ?? undefined)
@@ -92,6 +95,8 @@ const EDITABLE = [
   'prompt',
   'skills',
   'delegates',
+  'roles',
+  'keepFiles',
   'connectors',
   'highRisk',
   'approvals',
@@ -130,6 +135,8 @@ export function settingsView(
       prompt: { mode: agent.prompt?.mode ?? 'append', text: agent.prompt?.text ?? '' },
       skills: agent.skills ?? [],
       delegates: agent.delegates ?? [],
+      roles: agent.roles ?? [],
+      keepFiles: agent.keepFiles ?? false,
       connectors: agent.connectors ?? [],
       highRisk: { disable: [...(agent.highRisk?.disable ?? [])] },
       approvals: { ...agent.approvals },

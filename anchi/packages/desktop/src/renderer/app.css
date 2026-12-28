@@ -2400,6 +2400,28 @@ h3 {
   background: var(--amber);
 }
 
+/* A role's settings: a line of words that may wrap, and the bar that stays in view. */
+.role-row {
+  padding: 8px 0;
+}
+.role-row .strong {
+  white-space: nowrap;
+}
+.role-model {
+  width: 220px;
+  padding: 5px 10px;
+  font-size: 13px;
+  background: var(--paper, #fff);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.role-save {
+  position: sticky;
+  bottom: -40px;
+  padding: 12px 0 40px;
+  margin-bottom: -40px;
+}
+
 /* New agent: templates, the builder's draft, and the review beside them. */
 .builder-pane {
   padding: 24px 32px;

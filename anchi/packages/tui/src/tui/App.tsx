@@ -1366,7 +1366,10 @@ export function App({
               : suggestedRuntime(setup);
           return runAction(async () => {
             if (!setup.preparedRuntimes?.includes(runtime)) await prepare(runtime);
-            const proposal = await client.call('agents.createPreview', { agentId: 'dev', runtime });
+            const proposal = await client.call('agents.createPreview', {
+              agentId: 'assistant',
+              runtime,
+            });
             setProposals((p) => [...p, proposal]);
             setModal({ kind: 'proposal', proposal, scroll: 0 });
           }, 'Starter ready for review');

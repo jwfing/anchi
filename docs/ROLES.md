@@ -15,11 +15,13 @@ prompt:
     reviews, until the reviewer approves the newest commit. Tell me when it is ready to merge.
 ```
 
+You can write the file yourself, tick roles on **New agent → Blank agent** or in an agent's **Access** tab in the desktop app, or describe the conductor to the builder.
+
 Start it like any agent: open it in the desktop app and write to it, or `anchi run lead "…"`. It needs [task sandboxes](HOST_PLACEMENT.md#agents-in-task-sandboxes) for roles with `read` or `comment` access; a remote server refuses to start those.
 
 ## Roles
 
-`anchi roles` lists them. `dev`, `reviewer` and `sysop` are shipped. A file in `~/.anchi/roles/<id>.yaml` adds a role, or changes a shipped one: each field it sets replaces the shipped field as a whole.
+`anchi roles` lists them, and so does **Settings → Roles** in the [desktop app](DESKTOP.md), where you can change a role's description, AI accounts, models, access and instructions. `dev`, `reviewer` and `sysop` are shipped. A file in `~/.anchi/roles/<id>.yaml` adds a role, or changes a shipped one: each field it sets replaces the shipped field as a whole.
 
 ```yaml
 # ~/.anchi/roles/reviewer.yaml — the shipped prompt and access, with your rules
@@ -57,4 +59,4 @@ It gets the tools `anchi_list_roles`, `anchi_spawn`, `anchi_send_to_task`, `anch
 - A task agent cannot make others or delegate, and high-risk operations such as merging wait for you.
 - It reaches only the task agents of its own task. A task makes at most ten, with sixty turns for all together.
 
-Know the limits: access is per connector, not per repository, so a `dev` can push to every repository your token can, and the conductor names the repository. `sysop` needs AWS connected, unless the conductor asks for less than its whole access. A conductor waits inside its turn for a task agent, up to 55 minutes at a time, and a daemon restart ends both turns; you can continue them. Longer work, several jobs side by side and roles in the desktop app and the builder come next ([design](architecture/CONDUCTOR_DESIGN.md)).
+Know the limits: access is per connector, not per repository, so a `dev` can push to every repository your token can, and the conductor names the repository. `sysop` needs AWS connected, unless the conductor asks for less than its whole access. A conductor waits inside its turn for a task agent, up to 55 minutes at a time, and a daemon restart ends both turns; you can continue them. Longer work and several jobs side by side come next ([design](architecture/CONDUCTOR_DESIGN.md)).

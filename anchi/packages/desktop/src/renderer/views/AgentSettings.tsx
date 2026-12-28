@@ -15,6 +15,7 @@ import { plainWords } from '../access.ts';
 import { accountName, Icon, runtimeName } from '../ui.tsx';
 import { onHost } from '../vault.tsx';
 import { Diff } from './Builder.tsx';
+import { RoleChoices, useRoles } from './Roles.tsx';
 import { DeleteAgentAction } from './DeleteAgent.tsx';
 
 const EFFORTS: (Effort | '')[] = ['', 'low', 'medium', 'high', 'xhigh'];
@@ -48,6 +49,7 @@ export function AgentSettingsView({
   const [draft, setDraft] = useState<AgentSettingValues>();
   const [review, setReview] = useState<AgentUpdate>();
   const [host, setHost] = useState('');
+  const { roles } = useRoles();
 
   const load = useCallback(() => {
     void act(() => call('agents.settings', { agentId })).then((s) => {
@@ -92,7 +94,7 @@ export function AgentSettingsView({
   }
 
   const access = part === 'access';
-  const words = plainWords(draft, fixed, connectorName);
+  const words = plainWords(draft, fixed, connectorName, roles);
   const pending = Object.keys(patch).length;
 
   return (
@@ -167,11 +169,28 @@ export function AgentSettingsView({
                 </>
               )}
 
+              {!fixed.execution && draft.roles && (roles?.length || draft.roles.length > 0) && (
+                <section className="card">
+                  <h2>Roles{from('roles')}</h2>
+                  <p className="small muted">
+                    @{sanitizeLine(agentId)} makes temporary task agents from the roles ticked here
+                    and leads them. Each gets up to its role’s access, which @
+                    {sanitizeLine(agentId)} does not need itself. Edit a role in Settings → Roles.
+                  </p>
+                  <RoleChoices
+                    roles={roles ?? []}
+                    value={draft.roles}
+                    onChange={(next) => edit({ roles: next })}
+                  />
+                </section>
+              )}
+
               <section className="card">
                 <h2>Teammates{from('delegates')}</h2>
                 <p className="small muted">
-                  Agents @{sanitizeLine(agentId)} may hand work to on {sanitizeLine(server.label)}.
-                  Handing off never passes its own access along: each teammate keeps its own.
+                  Other long-lived agents @{sanitizeLine(agentId)} may hand work to, here or on
+                  another machine. Handing off never passes its own access along: each teammate
+                  keeps its own.
                 </p>
                 <DelegationChoices
                   agentId={agentId}
@@ -360,6 +379,25 @@ export function AgentSettingsView({
                   </div>
                 ))}
             </section>
+
+            {draft.keepFiles !== undefined && onHost(model.setup) && (
+              <section className="card">
+                <h2>Files{from('keepFiles')}</h2>
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    checked={draft.keepFiles}
+                    onChange={() => edit({ keepFiles: !draft.keepFiles })}
+                  />
+                  <span>Keep each task’s files and conversation on this computer</span>
+                </label>
+                <p className="small muted">
+                  Otherwise they are deleted with the sandbox, ten idle minutes after the last turn,
+                  and a reply after that starts from nothing. Keep them for an agent with long
+                  conversations, such as a conductor.
+                </p>
+              </section>
+            )}
 
             {draft.triggers && (
               <Schedules

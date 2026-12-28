@@ -79,7 +79,7 @@ const started = (task: TaskRow) =>
   task.trigger === 'user' ? 'started by you' : `started by ${sanitizeLine(task.trigger)}`;
 
 export function AgentView({ agentId, taskId }: { agentId: string; taskId?: string }) {
-  const { model, act, server, call } = useApp();
+  const { model, act, server, call, setView } = useApp();
   const agent = model.agents.find((a) => a.id === agentId);
   const tasks = agentTasks(model, agentId);
   const [tab, setTab] = useState<Tab>('chat');
@@ -131,6 +131,15 @@ export function AgentView({ agentId, taskId }: { agentId: string; taskId?: strin
               ))}
             </span>
           </div>
+          {agent.role && (
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => setView({ kind: 'settings', section: 'roles', role: agent.id })}
+            >
+              Role settings
+            </button>
+          )}
           {tab === 'chat' && (
             <button
               type="button"

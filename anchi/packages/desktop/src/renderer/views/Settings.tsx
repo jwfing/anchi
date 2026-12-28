@@ -25,12 +25,14 @@ import { ConnectorLogo, connectorName } from '../logos.tsx';
 import { count } from '../format.ts';
 import { Icon, Modal } from '../ui.tsx';
 import { guideUrl, needsOAuthApp, TOKEN_SOURCE } from '../guides.ts';
+import { Roles } from './Roles.tsx';
 import { onHost, onVaultUnlocked, vaultLocked, VaultLockedCard } from '../vault.tsx';
 
 /** The sections of Settings, in the order of its navigation. */
 export const SETTINGS_SECTIONS = [
   { id: 'accounts', label: 'AI accounts', icon: 'sparkle' },
   { id: 'connections', label: 'Connections', icon: 'link' },
+  { id: 'roles', label: 'Roles', icon: 'users' },
   { id: 'skills', label: 'Skills', icon: 'book' },
   { id: 'machines', label: 'Machines', icon: 'server' },
   { id: 'security', label: 'Security & recovery', icon: 'key' },
@@ -42,6 +44,8 @@ const SECTION_INTRO: Record<SettingsSection, string> = {
   accounts: 'The accounts your agents think with. One is enough.',
   connections:
     'Accounts your agents can act through. The credentials stay in the vault and Anchi makes the call for the agent.',
+  roles:
+    'The kinds of temporary task agents your conductors make: what each is told, thinks with and may do.',
   skills:
     "Instructions agents can load. Assign them in an agent's Advanced tab. A GitHub skill stays at the commit it was added at until you update it.",
   machines:
@@ -54,11 +58,19 @@ const SECTION_INTRO: Record<SettingsSection, string> = {
 const MACHINE_SCOPED: readonly SettingsSection[] = [
   'accounts',
   'connections',
+  'roles',
   'skills',
   'security',
 ];
 
-export function SettingsView({ section = 'accounts' }: { section?: SettingsSection }) {
+export function SettingsView({
+  section = 'accounts',
+  role,
+}: {
+  section?: SettingsSection;
+  /** The role open under Roles. */
+  role?: string;
+}) {
   const { act, server, connections, setView, call } = useApp();
   const [status, setStatus] = useState<SetupStatus>();
   const [skills, setSkills] = useState<SkillInfo[]>([]);
@@ -121,6 +133,12 @@ export function SettingsView({ section = 'accounts' }: { section?: SettingsSecti
           ) : (
             <Connections status={status} onChange={refresh} />
           ))}
+        {section === 'roles' && connected && (
+          <Roles
+            role={role}
+            onOpen={(id) => setView({ kind: 'settings', section: 'roles', role: id })}
+          />
+        )}
         {section === 'skills' && connected && (
           <Skills skills={skills} local={server.name === 'local'} onChange={refresh} />
         )}

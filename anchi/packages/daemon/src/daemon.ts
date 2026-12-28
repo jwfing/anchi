@@ -93,6 +93,7 @@ import {
   type HostConnectors,
 } from './host.ts';
 import { CELL_CEILING, DEFAULT_MAX_CELLS, Hub } from './hub.ts';
+import { roleSettings, updateRoleFile } from './role-settings.ts';
 import { agentSummary, type BuilderAgentInfo, builderInventoryText } from './inventory.ts';
 import { tryConnect } from './launch.ts';
 import { desktopNotify } from './notify.ts';
@@ -812,7 +813,7 @@ export class Daemon {
       // agents, with the files of those the message names).
       turnInput: async (agent, text) =>
         agent.id === BUILDER_ID
-          ? `${builderInventoryText(await this.inventory(), this.builderAgents(), text)}\n\n${text}`
+          ? `${builderInventoryText(await this.inventory(), this.builderAgents(), text, this.hub.roles())}\n\n${text}`
           : text,
       submitResult: (id, result) => this.workflows.submit(id, result),
       onPolicyApproval: (task, connector, id) =>
@@ -1329,6 +1330,20 @@ export class Daemon {
       return task;
     },
     'roles.list': () => this.hub.roles(),
+    'roles.get': ({ roleId }) => roleSettings(this.opts.layout, str(roleId, 'role', 40)),
+    'roles.update': async ({ roleId, patch, apply, base }) => {
+      const id = str(roleId, 'role', 40);
+      const result = updateRoleFile(this.opts.layout, id, patch, {
+        apply: apply === true,
+        base: typeof base === 'string' ? base : undefined,
+        inventory: await this.inventory(),
+      });
+      if (result.applied) {
+        this.log(`role ${id} changed from the app`);
+        this.hub.reload();
+      }
+      return result;
+    },
     'workflows.list': () => this.workflows.list(),
     'workflows.start': ({ workflow, input }) => {
       this.noCells();

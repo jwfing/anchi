@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { parse as parseYaml } from 'yaml';
+import { Document, isMap, isNode, parse as parseYaml, parseDocument, Scalar } from 'yaml';
 import { z } from 'zod';
 import { type HomeLayout, homeLayout, resolvePath } from '../paths.ts';
 import { accessIssue, type StepAccess, stepAccessSchema } from '../workflow/schema.ts';
@@ -72,9 +72,72 @@ const roleSchema = z.strictObject({
   keepFiles: agentLayerSchema.shape.keepFiles,
 });
 
+/** What the settings page changes in a role. Each field replaces the file's as a whole. */
+export const rolePatchSchema = z.strictObject({
+  description: z.string().max(500).optional(),
+  runtimes: roleSchema.shape.runtimes.optional(),
+  models: z.partialRecord(runtimeSchema, z.string().regex(MODEL_ID, 'not a model id')).optional(),
+  access: stepAccessSchema.optional(),
+  prompt: z
+    .string()
+    .max(100_000)
+    .refine((t) => t.trim() !== '', 'the instructions are empty')
+    .optional(),
+});
+
+/**
+ * Applies a patch to a role's file. People write these files by hand, so only the fields that
+ * change are written again; every other line stays exactly as it is.
+ */
+export function patchRoleYaml(text: string, patch: z.infer<typeof rolePatchSchema>): string {
+  const doc = parseDocument(text);
+  if (doc.errors.length) throw new Error(`invalid YAML: ${doc.errors[0]!.message}`);
+  if (doc.contents !== null && (!isMap(doc.contents) || doc.contents.flow))
+    throw new Error('the role file is not a list of fields, one per line');
+  const { prompt, ...fields } = patch;
+  const changes: [string, unknown][] = Object.entries(fields).filter(
+    ([, value]) => value !== undefined,
+  );
+  if (prompt !== undefined) changes.push(['prompt', { text: prompt }]);
+  // From the end, so the places of the earlier fields stay right.
+  const pairs = [...(doc.contents?.items ?? [])].reverse();
+  let out = text;
+  const added: string[] = [];
+  const line = (key: string, value: unknown) => {
+    // No models is the default; no access is not, for a shipped role.
+    if (key === 'models' && !Object.keys(value as object).length) return '';
+    const one = new Document({ [key]: value });
+    if (key !== 'prompt') (one.get(key, true) as { flow?: boolean }).flow = true;
+    else if (prompt!.includes('\n'))
+      (one.getIn(['prompt', 'text'], true) as Scalar).type = Scalar.BLOCK_LITERAL;
+    const written = one.toString({ lineWidth: 0 });
+    return key === 'runtimes' ? written.replace(/\[ (.*) \]/, '[$1]') : written;
+  };
+  for (const [key, value] of changes) if (!doc.has(key)) added.push(line(key, value));
+  for (const pair of pairs) {
+    const key = pair.key as Scalar<string>;
+    const change = changes.find(([k]) => k === key.value);
+    if (!change) continue;
+    const end = isNode(pair.value) ? pair.value.range![1] : key.range![1];
+    // What follows on the last line, such as a comment, goes on after a one-line value.
+    const rest = out.slice(end).replace(/^[ \t]+(?=\n|$)/, '');
+    const next = line(...change);
+    const block = next.trimEnd().includes('\n');
+    const before = out.slice(0, key.range![0]);
+    if (!next) out = before + rest.replace(/^[^\n]*\n?/, '');
+    else if (block || out[end - 1] === '\n')
+      out = before + next + rest.replace(/^\n/, '').replace(/^[ \t]+(?=#)/, '');
+    else out = before + next.trimEnd() + rest;
+  }
+  if (!added.join('')) return out;
+  return `${out}${out && !out.endsWith('\n') ? '\n' : ''}${added.join('')}`;
+}
+
 export interface Role extends Omit<z.infer<typeof roleSchema>, 'prompt' | 'rules'> {
   id: string;
   prompt: string;
+  /** Where the prompt comes from, as its file says, when that is a file. */
+  promptFile?: string;
   rules: { repos: string[]; text: string }[];
   /** The user's file; undefined for a role as shipped. */
   file?: string;
@@ -132,14 +195,15 @@ export function listRoleIds(layout: HomeLayout = homeLayout()): string[] {
   return [...new Set([...Object.keys(BUILTIN_ROLES), ...listIds(layout.rolesDir)])].sort();
 }
 
-export function loadRole(id: string, layout: HomeLayout = homeLayout()): Role {
+/** `text`, when given, is read instead of the role's file: the file as it would be. */
+export function loadRole(id: string, layout: HomeLayout = homeLayout(), text?: string): Role {
   const file = idSchema.safeParse(id).success ? findYaml(layout.rolesDir, id) : undefined;
   const shipped = Object.hasOwn(BUILTIN_ROLES, id) ? BUILTIN_ROLES[id] : undefined;
   if (!file && !shipped) throw new ConfigError(`role "${id}" not found in ${layout.rolesDir}`);
   let own: unknown = {};
-  if (file) {
+  if (file || text !== undefined) {
     try {
-      own = parseYaml(readFileSync(file, 'utf8')) ?? {};
+      own = parseYaml(text ?? readFileSync(file!, 'utf8')) ?? {};
     } catch (err) {
       throw new ConfigError(`invalid YAML: ${(err as Error).message}`, file);
     }
@@ -161,6 +225,7 @@ export function loadRole(id: string, layout: HomeLayout = homeLayout()): Role {
     ...rest,
     id,
     prompt: read(prompt),
+    ...(prompt.file === undefined ? {} : { promptFile: prompt.file }),
     rules: rules.map((r) => ({ repos: r.repos, text: read(r) })),
     ...(file ? { file } : {}),
   };
@@ -187,6 +252,16 @@ export function accessExceeds(role: Role, asked: StepAccess): string | undefined
       return `role ${role.id} may have ${connector}: ${most}, not ${level}`;
   }
   return undefined;
+}
+
+/** What `after` allows that `before` did not, as `connector: level`. */
+export function addedAccess(before: StepAccess, after: StepAccess): string[] {
+  return (Object.entries(after) as [keyof StepAccess, Level][])
+    .filter(([connector, level]) => {
+      const was = before[connector];
+      return !was || !INCLUDES[was].includes(level);
+    })
+    .map(([connector, level]) => `${connector}: ${level}`);
 }
 
 /** `given` as far as the role allows it now: its file may have changed since the task started. */

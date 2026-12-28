@@ -3,6 +3,7 @@ import { inflateSync } from 'node:zlib';
 import { SERVICE_CONNECTORS } from '@anchi/core';
 import { CONNECTOR_IDS, TOKEN_CONNECTOR_IDS } from '@anchi/protocol';
 import type {
+  RoleInfo,
   AgentSettingValues,
   AgentSummary,
   Approval,
@@ -62,6 +63,7 @@ import {
   setOnboarded,
   stageFor,
 } from '../src/renderer/views/Welcome.tsx';
+import { RoleChoices } from '../src/renderer/views/Roles.tsx';
 import { vaultLocked } from '../src/renderer/vault.tsx';
 
 const ev = (seq: number, event: StoredEvent['event']): StoredEvent => ({ seq, ts: seq, event });
@@ -741,7 +743,15 @@ describe('new agent templates', () => {
       // An agent named like a role would hide the role from every conductor.
       expect(['dev', 'reviewer', 'sysop'], t.id).not.toContain(t.id);
     }
-    expect(TEMPLATES.map((t) => t.id)).toEqual(['researcher', 'inbox', 'social']);
+    expect(TEMPLATES.map((t) => t.id)).toEqual([
+      'lead',
+      'support',
+      'researcher',
+      'inbox',
+      'social',
+    ]);
+    // A conductor works through its roles, which only task sandboxes can hold to their access.
+    for (const t of TEMPLATES) expect(!!t.host, t.id).toBe(/Roles: /.test(t.request));
   });
 });
 
@@ -1395,6 +1405,102 @@ describe('getting started', () => {
     expect(stageFor('agent')).toBe('start');
     expect(stageFor('task')).toBe('start');
     expect(stageFor('done')).toBe('done');
+  });
+});
+
+describe('roles', () => {
+  const roles = [
+    { id: 'dev', access: { github: 'write', slack: 'read' }, description: 'Develops' },
+    { id: 'reviewer', access: { github: 'comment' }, description: '' },
+    { id: 'idle', access: {}, description: '', error: 'an agent is named idle too' },
+  ].map((r) => ({ runtimes: ['codex'], repositories: [], ...r })) as unknown as RoleInfo[];
+
+  it('asks in a system dialog before a role gets more access, and only then', async () => {
+    const sent: object[] = [];
+    const read = async (method: string, params: object) => {
+      if (method === 'roles.update') return sent.push(params);
+      expect([method, params]).toEqual(['roles.get', { roleId: 'reviewer' }]);
+      return { current: { access: { github: 'comment', slack: 'write' } } };
+    };
+    const asked: string[] = [];
+    const apply = (patch: object, apply = true) =>
+      guardedCall('roles.update', { roleId: 'reviewer', patch, apply }, read, async (q) => {
+        asked.push(q.detail);
+        return false;
+      });
+    await expect(apply({ access: { github: 'write' } })).rejects.toThrow('cancelled');
+    await expect(apply({ access: { github: 'comment', aws: 'read' } })).rejects.toThrow();
+    expect(asked[0]).toContain('• github: write');
+    expect(asked[1]).toContain('• aws: read');
+    expect(asked[1]).not.toContain('github');
+    await apply({ access: { github: 'read' } });
+    await apply({ prompt: 'x' });
+    await apply({ access: { github: 'write' } }, false);
+    expect(asked).toHaveLength(2);
+    // Only what was not refused reached the daemon.
+    expect(sent).toHaveLength(3);
+    for (const params of [
+      { roleId: '../x', patch: {} },
+      { roleId: 'dev' },
+      { roleId: 'dev', patch: { access: { github: 'admin' } } },
+      { roleId: 'dev', patch: { rules: [] } },
+    ])
+      expect(() => checkCall('roles.update', params), JSON.stringify(params)).toThrow();
+  });
+
+  it('asks before an agent becomes the conductor of a role, with what that role may do', async () => {
+    let current: object = { connectors: [], roles: ['dev'] };
+    const read = async (method: string) =>
+      method === 'builder.proposal'
+        ? { agentId: 'lead', kind: 'update', agentYaml: 'runtime: codex\nroles: [dev, reviewer]\n' }
+        : method === 'roles.list'
+          ? roles
+          : { current, fixed: { delegates: [] } };
+    const asked: string[] = [];
+    const ask = async (q: { detail: string }) => {
+      asked.push(q.detail);
+      return false;
+    };
+    await expect(guardedCall('builder.apply', { proposalId: 'p-1' }, read, ask)).rejects.toThrow(
+      'cancelled',
+    );
+    expect(asked[0]).toContain('• reviewer (github: comment)');
+    expect(asked[0]).not.toContain('• dev');
+    const patch = { roles: ['dev', 'sysop'] };
+    await expect(
+      guardedCall('agents.update', { agentId: 'lead', patch, apply: true }, read, ask),
+    ).rejects.toThrow('cancelled');
+    expect(asked[1]).toContain('the role sysop');
+    // The roles it has already are not asked about again.
+    current = { connectors: [], roles: ['dev', 'reviewer'] };
+    await guardedCall('builder.apply', { proposalId: 'p-1' }, read, ask);
+    expect(asked).toHaveLength(2);
+  });
+
+  it('says in plain words what a conductor reaches through its roles', () => {
+    const none = { connectors: [], delegates: [], highRisk: { disable: [] }, egress: null };
+    const fixed = { approvals: {}, egress: null, sandbox: 'cell', delegates: [] };
+    const lines = (values: object) =>
+      plainWords({ ...none, ...values }, fixed, connectorName, roles).map((l) => l.text);
+    const lead = lines({ roles: ['dev', 'reviewer', 'gone'], keepFiles: true });
+    expect(lead).toContain('Makes dev task agents: Writes to GitHub, reads Slack');
+    expect(lead).toContain(
+      'Makes reviewer task agents: Reads and comments on pull requests in GitHub',
+    );
+    expect(lead).toContain('Makes gone task agents');
+    expect(lead).toContain('Saves its tasks’ files and conversations on this computer');
+    expect(lead).not.toContain('Cannot hand work to another agent');
+    expect(lines({ roles: [], keepFiles: false })).toContain('Cannot hand work to another agent');
+  });
+
+  it('offers the roles, those that are gone, and no broken one', () => {
+    const out = renderToStaticMarkup(
+      <RoleChoices roles={roles} value={['dev', 'gone']} onChange={() => undefined} />,
+    );
+    expect(out.match(/checked=""/g)).toHaveLength(2);
+    expect(out.match(/disabled=""/g)).toHaveLength(1);
+    expect(out).toContain('this role does not exist');
+    expect(out).toContain('an agent is named idle too');
   });
 });
 

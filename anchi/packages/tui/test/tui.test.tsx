@@ -2650,7 +2650,7 @@ describe('onboarding and team state', () => {
     ui.stdin.write('\r');
     await frameWith(ui, 'Agent proposal');
     expect(calls.find(([m]) => m === 'agents.createPreview')?.[1]).toEqual({
-      agentId: 'dev',
+      agentId: 'assistant',
       runtime: 'codex',
     });
     expect(calls.some(([m]) => m === 'builder.apply' || m === 'tasks.create')).toBe(false);

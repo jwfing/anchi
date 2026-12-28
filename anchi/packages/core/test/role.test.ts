@@ -2,8 +2,12 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, expect, it } from 'vitest';
+import { parse } from 'yaml';
 import {
   accessExceeds,
+  addedAccess,
+  patchAgentYaml,
+  patchRoleYaml,
   homeLayout,
   limitAccess,
   listRoleIds,
@@ -94,4 +98,64 @@ it('adds the rules of the repository, and gives no connectors by itself', () => 
   expect(text('me/app')).toContain('My rule.');
   for (const none of ['me/app2', 'acme2/api', undefined]) expect(text(none)).toBe('x');
   expect(roleAgent(role)).toMatchObject({ runtime: 'codex', model: 'gpt-x', connectors: [] });
+});
+
+it('names what a change of access adds, and nothing it takes away', () => {
+  const before = { github: 'comment', slack: 'write', linear: 'ask' } as const;
+  expect(addedAccess(before, { github: 'read', slack: 'ask' })).toEqual([]);
+  expect(addedAccess(before, before)).toEqual([]);
+  // A comment goes out without the approval that ask promises.
+  expect(addedAccess(before, { github: 'ask', linear: 'write', aws: 'read' })).toEqual([
+    'github: ask',
+    'linear: write',
+    'aws: read',
+  ]);
+});
+
+it('writes the roles of a conductor and whether it keeps files', () => {
+  const file = '# lead\nruntime: codex\n';
+  const conductor = patchAgentYaml(file, { roles: ['dev', 'sysop'], keepFiles: true });
+  expect(conductor).toBe(`${file}roles: [dev, sysop]\nkeepFiles: true\n`);
+  expect(patchAgentYaml(conductor, { roles: [], keepFiles: false })).toBe(file);
+  // Over a template's value it has to say so.
+  expect(patchAgentYaml('extends: t\n', { roles: [], keepFiles: false })).toBe(
+    'extends: t\nroles: []\nkeepFiles: false\n',
+  );
+});
+
+it('writes only the changed fields of a role file, whatever stands around them', () => {
+  const files = [
+    '',
+    '# only a comment',
+    'prompt: { text: x } # c\nmodels: { codex: a } # m\naccess: {}',
+    'prompt:\n  text: |\n    old\n\n# next\nruntimes:\n  - codex\n  - claude-code\ndescription:\nskills: [a]\n',
+    'description: >-\n  folded\n  text\nprompt:\n  text: "x"\n  # inside\n\nmaxTasks: 2 # two\n',
+  ];
+  const prompts = [
+    'one',
+    ' lead [ x ]\n\n  two # no comment\n',
+    'a: b\n---\n- c',
+    '# x\n\n\n',
+    '\'q\' "q"',
+  ];
+  for (const file of files)
+    for (const prompt of prompts) {
+      const patch = {
+        prompt,
+        description: 'd: [ e ] # f',
+        runtimes: ['codex' as const],
+        models: {},
+        access: { github: 'read' as const },
+      };
+      const next = patchRoleYaml(file, patch);
+      const { models, ...rest } = patch;
+      const { models: _, ...before } = (parse(file) ?? {}) as Record<string, unknown>;
+      expect(parse(next), next).toEqual({ ...before, ...rest, prompt: { text: prompt } });
+      for (const kept of file.match(/^(#|maxTasks|skills).*$/gm) ?? [])
+        expect(next.split('\n'), next).toContain(kept);
+      expect(patchRoleYaml(next, patch)).toBe(next);
+    }
+  expect(patchRoleYaml(files[3]!, {})).toBe(files[3]);
+  for (const bad of ['- a', '{ runtimes: [codex] }', 'a: [', 'text'])
+    expect(() => patchRoleYaml(bad, { description: 'x' }), bad).toThrow();
 });

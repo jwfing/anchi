@@ -428,6 +428,8 @@ export interface AgentPatch {
   skills?: string[];
   connectors?: string[];
   /** Replaces this agent's delegation allowlist; [] revokes all delegation. */
+  roles?: string[];
+  keepFiles?: boolean;
   delegates?: string[];
   /**
    * High-risk operations this agent does without approval, by id (`github-merge`), as in its
@@ -466,6 +468,9 @@ export interface AgentSettingValues {
   connectors: string[];
   /** Delegation allowlist; absent on daemons that cannot edit it through settings. */
   delegates?: string[];
+  /** Roles it makes task agents from, and whether its tasks' files are saved; absent on older daemons. */
+  roles?: string[];
+  keepFiles?: boolean;
   /** High-risk operations this agent does without approval (`highRisk.disable`), by id. */
   highRisk: { disable: string[] };
   /** Per-connector approval modes and triggers; absent on daemons that cannot edit them. */
@@ -752,6 +757,33 @@ export interface RoleInfo {
   error?: string;
 }
 
+/** What the settings page changes in a role; each field is replaced as a whole. */
+export interface RolePatch {
+  description?: string;
+  /** The first is the default. */
+  runtimes?: RuntimeId[];
+  models?: Partial<Record<RuntimeId, string>>;
+  access?: Record<string, 'read' | 'comment' | 'ask' | 'write'>;
+  prompt?: string;
+}
+
+/** A role's settings; those outside `current` are changed in its file. */
+export interface RoleSettings {
+  id: string;
+  current: Required<RolePatch>;
+  file?: string;
+  /** The file the instructions come from; `promptEditable` when it is in the roles folder. */
+  promptFile?: string;
+  promptEditable?: boolean;
+  rules: { repos: string[]; text: string }[];
+  skills: string[];
+  keepFiles: boolean;
+  differentRuntimeFrom?: string;
+}
+
+/** The change `roles.update` makes (or made), as `AgentUpdate`; `base` covers the prompt's file. */
+export type RoleUpdate = AgentUpdate;
+
 /** A workflow file in `~/.anchi/workflows`; `error` when it cannot be used as it is. */
 export interface WorkflowInfo {
   id: string;
@@ -798,7 +830,10 @@ export interface Methods {
   'daemon.shutdown': [Record<string, never>, null];
   'agents.list': [Record<string, never>, AgentSummary[]];
   /** Local starter with no connector; egress and maxTasks at their defaults (any public host, 3). Confirm via builder.apply. */
-  'agents.createPreview': [{ agentId: string; runtime: RuntimeId }, BuilderProposal];
+  'agents.createPreview': [
+    { agentId: string; runtime: RuntimeId; roles?: string[] },
+    BuilderProposal,
+  ];
   'agents.reload': [Record<string, never>, AgentSummary[]];
   /** Current settings and what is available, for an agent or a pending builder proposal. */
   'agents.settings': [{ agentId: string } | { proposalId: string }, AgentSettings];
@@ -847,6 +882,12 @@ export interface Methods {
   'tasks.wait': [{ taskId: string }, TaskRow];
   /** The roles conductors make task agents from. */
   'roles.list': [Record<string, never>, RoleInfo[]];
+  'roles.get': [{ roleId: string }, RoleSettings];
+  /** Without `apply`, only the diff and what is wrong with it. */
+  'roles.update': [
+    { roleId: string; patch: RolePatch; apply?: boolean; base?: string },
+    RoleUpdate,
+  ];
   'workflows.list': [Record<string, never>, WorkflowInfo[]];
   /** Starts a run; each step's task gets the access its step names, not its agent's. */
   'workflows.start': [{ workflow: string; input?: Record<string, string> }, WorkflowRun];
