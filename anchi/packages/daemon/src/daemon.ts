@@ -30,6 +30,7 @@ import {
   resolveAgent,
   type Runtime,
   runtimeSchema,
+  HOST_SERVICE_CONNECTORS,
 } from '@anchi/core';
 import {
   type AgentDeletion,
@@ -736,6 +737,7 @@ export class Daemon {
       this.guest,
       (r) => this.broadcast('oauth', r),
       opts.openUrl ?? (inGuest ? () => {} : undefined),
+      onHost ? HOST_SERVICE_CONNECTORS : undefined,
     );
     this.setup = new SetupRunner(
       opts.setupSteps ?? (onHost ? HOST_SETUP_STEPS : IN_GUEST_SETUP_STEPS),

@@ -3,7 +3,7 @@
 Anchi has two kinds of connectors. Each section below says where to get the credential, what to grant and how to enter it. The desktop app links each connector in **Settings** to its section here.
 
 - **Token connectors** (GitHub, AWS, Linear, PostHog, Sentry, Firecrawl, Figma, Discord): the egress proxy adds the credential to the agent's requests to that service's API. Agents see a placeholder.
-- **Account connectors** (Gmail, Google Drive, Notion, Slack, X, Reddit): trusted services on the server act for agents through structured Anchi tools.
+- **Account connectors** (Gmail, Google Drive, Notion, Slack, X, Reddit): trusted services on the server act for agents through structured Anchi tools. Slack is also available to [task sandboxes](HOST_PLACEMENT.md#agents-in-task-sandboxes) on your computer.
 
 ## Token connectors
 
@@ -116,14 +116,14 @@ Older databases without a mode use `auto`; explicit modes are preserved. The old
 
 ## Available operations
 
-| Connector | Reads | Writes |
-|---|---|---|
-| Drive | `drive_search`: name/full text, up to 10 results; `drive_read`: exported Google Docs text or text files, up to 40 KB | `drive_create`: text or Google Docs in a folder; `drive_update`: app-created text files with a current revision, optional strong ETag; Google Docs overwrite is unsupported |
-| Notion | `notion_search`: up to 10 results; `notion_read`: page blocks as text, up to 40 KB | `notion_create_page`: child page; `notion_append`: paragraphs bound to current edit time |
-| Slack | `slack_channels`: joined channels; `slack_history`: up to 50 messages | `slack_post`: message, optionally in a thread |
-| Gmail | Status, list and read; see [Gmail setup](GMAIL_SETUP.md) | None |
-| Reddit | `reddit_list`, `reddit_search`, `reddit_read`, `reddit_comments`; at most 25 items per call | `reddit_submit`, `reddit_comment`: text posts/replies, always approved; see [Reddit limits](REDDIT_SETUP.md#limits-and-recovery) |
-| X | `x_read`, `x_search`, `x_mentions`; at most 25 posts per page and 1,000 requested post resources per UTC day | `x_post`: text or reply, always approved; see [X limits](X_SETUP.md#limits-and-disconnect) |
+| Connector | Reads                                                                                                                | Writes                                                                                                                                                                      |
+| --------- | -------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Drive     | `drive_search`: name/full text, up to 10 results; `drive_read`: exported Google Docs text or text files, up to 40 KB | `drive_create`: text or Google Docs in a folder; `drive_update`: app-created text files with a current revision, optional strong ETag; Google Docs overwrite is unsupported |
+| Notion    | `notion_search`: up to 10 results; `notion_read`: page blocks as text, up to 40 KB                                   | `notion_create_page`: child page; `notion_append`: paragraphs bound to current edit time                                                                                    |
+| Slack     | `slack_channels`: joined channels; `slack_history`: up to 50 messages; `slack_replies`: a thread, up to 50 replies   | `slack_post`: message, optionally in a thread                                                                                                                               |
+| Gmail     | Status, list and read; see [Gmail setup](GMAIL_SETUP.md)                                                             | None                                                                                                                                                                        |
+| Reddit    | `reddit_list`, `reddit_search`, `reddit_read`, `reddit_comments`; at most 25 items per call                          | `reddit_submit`, `reddit_comment`: text posts/replies, always approved; see [Reddit limits](REDDIT_SETUP.md#limits-and-recovery)                                            |
+| X         | `x_read`, `x_search`, `x_mentions`; at most 25 posts per page and 1,000 requested post resources per UTC day         | `x_post`: text or reply, always approved; see [X limits](X_SETUP.md#limits-and-disconnect)                                                                                  |
 
 Write bodies are limited to 48 KB and each connector to 200 writes per day. Updates bind to the target revision in either mode. Agents see tools only for the connectors bound into their cell.
 

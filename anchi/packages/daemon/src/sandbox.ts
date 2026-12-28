@@ -37,7 +37,12 @@ export interface SandboxBackend {
 
 /** The services' side of a sandbox: its registration with the proxy. */
 export interface SandboxRegistrar {
-  register(cell: SandboxCell): Promise<{ socket: string; identifiers: Record<string, string> }>;
+  register(cell: SandboxCell): Promise<{
+    socket: string;
+    /** The sockets of the connectors that work through tools, by connector. */
+    services?: Record<string, string>;
+    identifiers: Record<string, string>;
+  }>;
   unregister(task: string): Promise<void>;
 }
 
@@ -219,7 +224,7 @@ export async function startSandbox(
   if (!NAME.test(id) || !NAME.test(task) || !NAME.test(cell.agent))
     throw new GuestError('BAD_TASK');
   await backend.check();
-  const { socket, identifiers } = await registrar.register(cell);
+  const { socket, services = {}, identifiers } = await registrar.register(cell);
   let relay: HostRelay | undefined;
   let started = false;
   const children: ChildProcessWithoutNullStreams[] = [];
@@ -256,12 +261,22 @@ export async function startSandbox(
         'rm -rf ~/.codex/skills; [ ! -d /opt/anchi-skills/skills ] || ln -s /opt/anchi-skills/skills ~/.codex/skills',
       );
     }
-    const channel = backend.spawn(id, [NODE, '/opt/anchi/relay.mjs', '/run/anchi'], 'agent');
+    const channel = backend.spawn(
+      id,
+      [NODE, '/opt/anchi/relay.mjs', '/run/anchi', ...Object.keys(services)],
+      'agent',
+    );
     children.push(channel);
     channel.stderr.resume();
     relay = serveEgressRelay(
       Duplex.from({ readable: channel.stdout, writable: channel.stdin } as never),
       () => connect({ path: socket, allowHalfOpen: true }),
+      new Map(
+        Object.entries(services).map(([name, path]) => [
+          name,
+          () => connect({ path, allowHalfOpen: true }),
+        ]),
+      ),
     );
     const timer = setTimeout(() => relay!.close(), RELAY_READY_MS);
     await relay.ready.finally(() => clearTimeout(timer));

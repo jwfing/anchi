@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { ControlError, type SandboxRuntime } from '../control/protocol.ts';
+import { ControlError, type SandboxRuntime, type ServiceConnector } from '../control/protocol.ts';
 import type { Vault } from '../vault/store.ts';
 import { VaultError } from '../vault/envelope.ts';
 
@@ -23,6 +23,14 @@ export const TOKENS: Record<string, { file: string; pattern: RegExp }> = {
     pattern: /^[A-Za-z0-9_-]{18,40}\.[A-Za-z0-9_-]{4,10}\.[A-Za-z0-9_-]{20,80}$/,
   },
 };
+/** Tokens the services process uses itself; the egress proxy never injects them. */
+const SERVICE_TOKENS: Record<ServiceConnector, { file: string; pattern: RegExp }> = {
+  slack: { file: 'slack.json', pattern: /^xoxb-[A-Za-z0-9-]{30,190}$/ },
+};
+const STATIC_TOKENS: Record<string, { file: string; pattern: RegExp }> = {
+  ...TOKENS,
+  ...SERVICE_TOKENS,
+};
 export const AWS_FILE = 'aws.json';
 const AWS_KEY_ID = /^(AKIA|ASIA)[A-Z0-9]{12,124}$/;
 const AWS_REGION = /^[a-z]{2}(-gov)?-[a-z]+-[0-9]$/;
@@ -30,6 +38,10 @@ const AWS_REGION = /^[a-z]{2}(-gov)?-[a-z]+-[0-9]$/;
 export const EGRESS_CONNECTORS: Record<string, string> = {
   ...Object.fromEntries(Object.entries(TOKENS).map(([c, spec]) => [c, spec.file])),
   aws: AWS_FILE,
+};
+const CONNECTOR_FILES: Record<string, string> = {
+  ...EGRESS_CONNECTORS,
+  slack: SERVICE_TOKENS.slack.file,
 };
 
 /** A login shorter than this is not worth importing, or sending. */
@@ -94,7 +106,7 @@ export class CredentialStore {
         auth: 'aws',
       };
     }
-    const spec = TOKENS[connector];
+    const spec = STATIC_TOKENS[connector];
     if (!spec) throw new ControlError('UNKNOWN_CONNECTOR');
     const connected = this.vault.exists(spec.file);
     return {
@@ -110,13 +122,13 @@ export class CredentialStore {
   /** Every connector's status, no secrets: what `admin.py status` returns for these. */
   status(): Record<string, ConnectorStatus> {
     const out: Record<string, ConnectorStatus> = {};
-    for (const connector of [...Object.keys(TOKENS), 'aws'])
+    for (const connector of [...Object.keys(STATIC_TOKENS), 'aws'])
       out[connector] = this.connectorStatus(connector);
     return out;
   }
 
   importToken(connector: string, token: string): ConnectorStatus {
-    const spec = TOKENS[connector];
+    const spec = STATIC_TOKENS[connector];
     if (!spec) throw new ControlError('UNKNOWN_CONNECTOR');
     if (!spec.pattern.test(token)) throw new ControlError('BAD_TOKEN_FORMAT');
     this.vault.write(spec.file, {
@@ -160,14 +172,14 @@ export class CredentialStore {
   }
 
   remove(connector: string): ConnectorStatus {
-    const file = EGRESS_CONNECTORS[connector];
+    const file = CONNECTOR_FILES[connector];
     if (!file) throw new ControlError('UNKNOWN_CONNECTOR');
     this.vault.remove(file);
     return this.connectorStatus(connector);
   }
 
   setAccount(connector: string, label: string): ConnectorStatus {
-    const file = EGRESS_CONNECTORS[connector];
+    const file = CONNECTOR_FILES[connector];
     if (!file) throw new ControlError('UNKNOWN_CONNECTOR');
     if (!label || label.length > 200) throw new ControlError('BAD_ACCOUNT_LABEL');
     const value = this.vault.read(file);
@@ -282,13 +294,21 @@ export class CredentialStore {
     if (!this.vault.unlocked) throw new ControlError('VAULT_LOCKED');
     const out: Record<string, string> = {};
     const fields = ['token', 'access_token', 'secret_access_key', 'session_token'];
-    for (const [name, file] of Object.entries({ ...EGRESS_CONNECTORS, ...RUNTIME_FILES })) {
+    for (const [name, file] of Object.entries({ ...CONNECTOR_FILES, ...RUNTIME_FILES })) {
       if (!this.vault.exists(file)) continue;
       const value = this.vault.read(file);
       for (const field of fields)
         if (typeof value[field] === 'string') out[`${name} ${field}`] = value[field];
     }
     return out;
+  }
+
+  /** The token of a connector the services process works itself. */
+  serviceToken(connector: ServiceConnector): string {
+    const { file } = SERVICE_TOKENS[connector];
+    if (!this.vault.unlocked) throw new ControlError('VAULT_LOCKED');
+    if (!this.vault.exists(file)) throw new ControlError('NOT_CONNECTED');
+    return String(this.vault.read(file).token);
   }
 
   /** Credential the proxy injects for one connector; secrets only, no labels. */

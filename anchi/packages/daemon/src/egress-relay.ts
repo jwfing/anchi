@@ -5,9 +5,10 @@ import type { Duplex } from 'node:stream';
 /**
  * Host end of the egress relay (sandbox end: cell-runner/src/relay.ts). The channel is the stdio
  * of a command the daemon started in one sandbox, so everything arriving on it belongs to that
- * sandbox: `connect` must reach the listener registered for it and nothing else.
+ * sandbox: `connect` must reach the listener registered for it and nothing else, and `services`
+ * those registered for it by connector.
  *
- * The other end is untrusted. It can only open connections to that one listener, at most
+ * The other end is untrusted. It can only open connections to those listeners, at most
  * MAX_CONNECTIONS at once; any other stream is refused, and a protocol error ends the channel.
  */
 export const MAX_CONNECTIONS = 128;
@@ -21,7 +22,11 @@ export interface HostRelay {
   close(): void;
 }
 
-export function serveEgressRelay(channel: Duplex, connect: () => Socket): HostRelay {
+export function serveEgressRelay(
+  channel: Duplex,
+  connect: () => Socket,
+  services: ReadonlyMap<string, () => Socket> = new Map(),
+): HostRelay {
   const session = performServerHandshake(channel, {
     settings: {
       initialWindowSize: WINDOW,
@@ -61,10 +66,15 @@ export function serveEgressRelay(channel: Duplex, connect: () => Socket): HostRe
       markReady();
       return refuse(stream, 200);
     }
-    if (headers[':path'] !== '/proxy') return refuse(stream, 404);
+    const path = String(headers[':path']);
+    const target =
+      path === '/proxy'
+        ? connect
+        : services.get(/^\/service\/([a-z]{1,20})$/.exec(path)?.[1] ?? '');
+    if (!target) return refuse(stream, 404);
     // The settings above are only advice until the other end has acknowledged them.
     if (sockets.size >= MAX_CONNECTIONS) return refuse(stream, 503);
-    const socket = connect();
+    const socket = target();
     sockets.add(socket);
     socket.on('error', () => {});
     // After a clean end the pipe finishes the stream, with what is still buffered in it.

@@ -105,6 +105,29 @@ describe('egress relay', () => {
     expect(existsSync(path)).toBe(false);
   });
 
+  it('takes a connector to its own service, and opens no other', async () => {
+    const [hostSide, sandboxSide] = await channel();
+    const dir = mkdtempSync(join(tmpdir(), 'anchi-rl-'));
+    const says = async (text: string) => {
+      const port = await listener((s) => s.resume().on('end', () => s.end(text)));
+      return () => connect({ port, host: '127.0.0.1', allowHalfOpen: true });
+    };
+    const host = serveEgressRelay(
+      hostSide,
+      await says('proxy'),
+      new Map([['slack', await says('slack')]]),
+    );
+    cleanup.push(() => host.close());
+    // The sandbox's end asks for one the host did not register.
+    await startSandboxRelay(sandboxSide, dir, ['slack', 'gmail']);
+    await host.ready;
+    const answer = (path: string) =>
+      send(join(dir, path), Buffer.from('x')).then(String, () => 'refused');
+    expect(await answer('proxy.sock')).toBe('proxy');
+    expect(await answer('connectors/slack/api.sock')).toBe('slack');
+    expect(['', 'refused']).toContain(await answer('connectors/gmail/api.sock'));
+  });
+
   it('refuses any stream but the proxy, and more connections than its limit', async () => {
     let connections = 0;
     const port = await listener(() => connections++);
@@ -123,6 +146,7 @@ describe('egress relay', () => {
       });
     expect(await accepted('/control')).toBe(false);
     expect(await accepted('/proxy/../control')).toBe(false);
+    expect(await accepted('/service/slack')).toBe(false);
     expect(await accepted('/proxy', 'GET')).toBe(false);
     expect(connections).toBe(0);
     for (let i = 0; i < MAX_CONNECTIONS + 20; i++) void accepted('/proxy');

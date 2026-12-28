@@ -19,6 +19,10 @@ export interface HostServicesPaths {
   /** The homes of task sandboxes, one gzipped tar per task; the daemon writes them. */
   homes: string;
   settings: string;
+  /** The authorization mode of each connector the services process works itself. */
+  serviceModes: string;
+  /** The ids of the writes those connectors were asked for. */
+  serviceWrites: string;
   audit: string;
   bundle: string;
   caCert: string;
@@ -37,6 +41,8 @@ export function hostServicesPaths(root: string): HostServicesPaths {
     sandboxes: join(state, 'run/sb'),
     homes: join(root, 'homes'),
     settings: join(state, 'egress/settings.json'),
+    serviceModes: join(state, 'egress/services.json'),
+    serviceWrites: join(state, 'egress/writes.sqlite3'),
     audit: join(root, 'audit.jsonl'),
     bundle: join(root, 'ca-bundle.pem'),
     caCert: join(state, 'ca/ca.pem'),

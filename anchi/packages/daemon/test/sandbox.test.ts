@@ -530,7 +530,7 @@ describe('cells in sandboxes', () => {
 
   it('refuses what a sandbox cannot give an agent', async () => {
     for (const [changes, code] of [
-      [{ connectors: ['slack'] }, 'SANDBOX_CONNECTOR_UNSUPPORTED:slack'],
+      [{ connectors: ['slack', 'gmail'] }, 'SANDBOX_CONNECTOR_UNSUPPORTED:gmail'],
       [{ runtime: 'hermes' }, 'SANDBOX_RUNTIME_UNSUPPORTED'],
       [{ hash: '0123456789abcdef' }, 'SANDBOX_IMAGE_UNSUPPORTED'],
       [{ sandbox: 'codex-workspace-write' }, 'SANDBOX_MODE_UNSUPPORTED'],

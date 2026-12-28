@@ -18,6 +18,8 @@ import type { Duplex } from 'node:stream';
 export const RELAY_WINDOW = 8 * 1024 * 1024;
 export const RELAY_PROXY = '/proxy';
 export const RELAY_READY = '/ready';
+/** Followed by the connector's name: its service's socket, beside the proxy's. */
+export const RELAY_SERVICE = '/service/';
 
 export interface SandboxRelay {
   /** Resolves when the channel has ended and the sockets are gone. */
@@ -25,10 +27,22 @@ export interface SandboxRelay {
   close(): void;
 }
 
-export async function startSandboxRelay(channel: Duplex, dir: string): Promise<SandboxRelay> {
-  const path = join(dir, 'proxy.sock');
-  mkdirSync(dirname(path), { recursive: true, mode: 0o755 });
-  rmSync(path, { force: true });
+export async function startSandboxRelay(
+  channel: Duplex,
+  dir: string,
+  services: readonly string[] = [],
+): Promise<SandboxRelay> {
+  const paths = new Map([
+    [RELAY_PROXY, join(dir, 'proxy.sock')],
+    ...services.map((id): [string, string] => [
+      RELAY_SERVICE + id,
+      join(dir, 'connectors', id, 'api.sock'),
+    ]),
+  ]);
+  for (const path of paths.values()) {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o755 });
+    rmSync(path, { force: true });
+  }
   const session = http2Connect('http://anchi-relay', {
     createConnection: () => channel,
     settings: { initialWindowSize: RELAY_WINDOW, enablePush: false },
@@ -36,12 +50,12 @@ export async function startSandboxRelay(channel: Duplex, dir: string): Promise<S
   session.once('connect', () => session.setLocalWindowSize(RELAY_WINDOW * 2));
   const sockets = new Set<Socket>();
   // Half-open: a client that finished sending still reads its answer.
-  const server: Server = createServer({ allowHalfOpen: true }, (socket) => {
+  const carry = (target: string) => (socket: Socket) => {
     sockets.add(socket);
     socket.on('close', () => sockets.delete(socket));
     socket.on('error', () => {});
     if (session.closed || session.destroyed) return void socket.destroy();
-    const stream = session.request({ ':method': 'POST', ':path': RELAY_PROXY });
+    const stream = session.request({ ':method': 'POST', ':path': target });
     stream.on('response', (headers) => {
       if (headers[':status'] !== 200) socket.destroy();
     });
@@ -55,23 +69,30 @@ export async function startSandboxRelay(channel: Duplex, dir: string): Promise<S
       if (failed || !socket.readableEnded) stream.close(constants.NGHTTP2_CANCEL);
     });
     socket.pipe(stream).pipe(socket);
-  });
+  };
+  const servers = [...paths.keys()].map((target): Server =>
+    createServer({ allowHalfOpen: true }, carry(target)),
+  );
   const closed = new Promise<void>((resolve) => {
     session.on('error', () => session.destroy());
     for (const event of ['end', 'close', 'error']) channel.on(event, () => session.destroy());
     session.once('close', () => {
       channel.destroy();
       for (const socket of sockets) socket.destroy();
-      server.close(() => resolve());
-      rmSync(path, { force: true });
+      void Promise.all(
+        servers.map((server) => new Promise<void>((done) => server.close(() => done()))),
+      ).then(() => resolve());
+      for (const path of paths.values()) rmSync(path, { force: true });
     });
   });
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(path, resolve);
-  });
-  // The container's agent user is not this process's user; the directory is what limits access.
-  chmodSync(path, 0o666);
+  for (const [i, path] of [...paths.values()].entries()) {
+    await new Promise<void>((resolve, reject) => {
+      servers[i]!.once('error', reject);
+      servers[i]!.listen(path, resolve);
+    });
+    // The container's agent user is not this process's user; the directory is what limits access.
+    chmodSync(path, 0o666);
+  }
   const ready = session.request({ ':method': 'POST', ':path': RELAY_READY }, { endStream: true });
   ready.on('error', () => {});
   ready.resume();

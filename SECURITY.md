@@ -230,6 +230,14 @@ refuses it. A task's saved home is the agent's own data: it is scanned by the se
 credentials when the cell closes, never unpacked on the computer, and given back to that task only.
 A credential is never added to a request without TLS.
 
+Slack in a sandbox has no placeholder. The services process opens one more socket for the sandbox,
+takes four fixed operations there (list channels, read a channel or thread, post), checks every
+field, and calls `slack.com` itself. The socket says who asks, a request cannot. A post is held to
+the task's level and to the user's approval mode, shown whole before it is approved, sent at most
+once per request id (ids and the limit of 200 a day are kept on disk), and not sent for a task
+that ended meanwhile. The bot's token reaches every channel the
+bot is in: agents with the connector can read all of them, and what they read is untrusted text.
+
 A [workflow](docs/WORKFLOWS.md) step replaces its agent's grants with the access its file names, and
 the services hold the sandbox to it: `read` and `comment` refuse every other write outright, and a
 request whose effect cannot be read for certain counts as a write. The workflow believes only what

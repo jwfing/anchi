@@ -108,7 +108,7 @@ states:
 | `ask`     | read, and write once you approve each write                                                                                          |
 | `write`   | write; high-risk operations still wait for you                                                                                       |
 
-Anchi's proxy enforces the levels outside the sandbox. `read` and `comment` need [task sandboxes](HOST_PLACEMENT.md#agents-in-task-sandboxes); a remote server refuses to start such a step. A request the proxy cannot read for certain counts as a write. Limits worth knowing:
+Anchi enforces the levels outside the sandbox. `slack` takes `read`, `ask` and `write`; the other connectors that work through tools are not in task sandboxes. `read` and `comment` need [task sandboxes](HOST_PLACEMENT.md#agents-in-task-sandboxes); a remote server refuses to start such a step. A request the proxy cannot read for certain counts as a write. Limits worth knowing:
 
 - Levels apply to a connector, not to a repository: a `write` step can push to every repository your token can.
 - `read` still reads everything your credential can read, S3 objects and Lambda environment variables included.

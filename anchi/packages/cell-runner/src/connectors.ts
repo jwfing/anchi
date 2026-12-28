@@ -236,9 +236,14 @@ export const CONNECTOR_TOOLS: ConnectorTool[] = [
     { page_id: id, paragraphs },
     true,
   ),
-  t('slack', 'channels', 'List the Slack channels the bot has joined. Read-only.', {
-    limit: limit(200),
-  }),
+  t(
+    'slack',
+    'channels',
+    'List the Slack channels the bot has joined. Read-only. With a next_cursor in the answer there are more: pass it as cursor.',
+    { limit: limit(200), cursor: { type: 'string', maxLength: 512 } },
+    false,
+    ['limit'],
+  ),
   t(
     'slack',
     'history',
@@ -251,6 +256,20 @@ export const CONNECTOR_TOOLS: ConnectorTool[] = [
     },
     false,
     ['channel', 'limit'],
+  ),
+  t(
+    'slack',
+    'replies',
+    `Read a Slack thread, its first message included, up to 50 replies. thread_ts is the ts of that first message; slack_history does not list replies.${UNTRUSTED}`,
+    {
+      channel,
+      thread_ts: { type: 'string', pattern: '^[0-9]{1,16}\\.[0-9]{1,8}$' },
+      limit: limit(50),
+      oldest: { type: 'integer', minimum: 0 },
+      cursor: { type: 'string', maxLength: 512 },
+    },
+    false,
+    ['channel', 'thread_ts', 'limit'],
   ),
   t(
     'slack',

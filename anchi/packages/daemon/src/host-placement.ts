@@ -248,6 +248,16 @@ export async function hostExec(
             }),
           );
       }
+      // Slack, the one connector service here; `services.ts` calls these as it does on a server.
+      if (script === 'policy_admin.py') {
+        if (third === 'rules') return ok(await call({ op: 'services.rules' }));
+        if (third === 'mode')
+          return ok(
+            await call({ op: 'services.setMode', service: fourth as never, mode: fifth as never }),
+          );
+      }
+      if (script === 'connector_admin.py' && (fourth === 'probe' || fourth === 'disconnect'))
+        return ok(await call({ op: `services.${fourth}`, service: third as never }));
       // Without task sandboxes the runtimes stay the user's own, and no login is kept here.
       if (sandboxes && (script === 'claude_admin.py' || script === 'codex_admin.py')) {
         const runtimes = async () =>
