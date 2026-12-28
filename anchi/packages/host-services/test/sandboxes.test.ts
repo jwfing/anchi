@@ -53,7 +53,13 @@ function via(
   socketPath: string,
   host: string,
   path: string,
-  options: { method?: string; headers?: Record<string, string>; body?: string; port?: number } = {},
+  options: {
+    method?: string;
+    headers?: Record<string, string>;
+    body?: string;
+    port?: number;
+    upgrade?: boolean;
+  } = {},
 ): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
     const tunnel = request({
@@ -73,7 +79,11 @@ function via(
           host,
           path,
           method: options.method ?? 'GET',
-          headers: { host, ...options.headers, connection: 'close' },
+          headers: {
+            host,
+            ...options.headers,
+            connection: options.upgrade ? 'Upgrade' : 'close',
+          },
           createConnection: () =>
             tlsConnect({ socket: socket as Socket, servername: host, ca: ca.certificate() }),
         },
@@ -193,6 +203,22 @@ beforeEach(() => {
 afterEach(() => proxy.stop());
 
 describe('sandbox registrations', () => {
+  it('answers a WebSocket with 426, on which Codex uses HTTPS at once, and sends nothing on', async () => {
+    // The proxy answers the same whatever the runtime.
+    const { socket } = await proxy.registerSandbox(spec('codex'));
+    const answer = await via(socket, 'chatgpt.com', '/backend-api/codex/responses', {
+      headers: {
+        ...placeholder,
+        upgrade: 'websocket',
+        'sec-websocket-version': '13',
+        'sec-websocket-key': Buffer.alloc(16).toString('base64'),
+      },
+      upgrade: true,
+    });
+    expect(answer).toEqual({ status: 426, body: 'anchi: no WebSocket on a terminated host\n' });
+    expect(seen).toEqual([]);
+  });
+
   it('holds a sandbox to its access level, and refuses one it cannot enforce', async () => {
     const { socket } = await proxy.registerSandbox(
       spec('rev', {

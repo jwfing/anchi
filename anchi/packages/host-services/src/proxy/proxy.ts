@@ -178,8 +178,9 @@ export class HostProxy {
       (req, res) => void this.onRequest(req, res),
     );
     this.inner.on('upgrade', (_req, socket) => {
+      // 426 and nothing else: Codex then uses HTTPS at once; any other status it retries first.
       socket.end(
-        'HTTP/1.1 501 Not Implemented\r\nConnection: close\r\n\r\nanchi: no WebSocket on a terminated host\n',
+        'HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\n\r\nanchi: no WebSocket on a terminated host\n',
       );
     });
     this.inner.on('clientError', (_err, socket) => socket.destroy());
