@@ -64,7 +64,8 @@ export function isFetch(method = '', url = ''): boolean {
 export function connectTarget(head: Buffer): { host: string; git: boolean } | null {
   const text = head.toString('latin1');
   const host = /^CONNECT ([A-Za-z0-9.-]{1,253}):443 HTTP\/1\.1\r\n/.exec(text)?.[1];
-  if (!host || text.indexOf('\r\n\r\n') !== text.length - 4) return null;
+  // The head and nothing after it: its first empty line is the end.
+  if (!host || text.split('\r\n\r\n', 2)[1] !== '' || !text.endsWith('\r\n\r\n')) return null;
   return {
     host: host.toLowerCase().replace(/\.+$/, ''),
     git: /\r\nuser-agent: git\//i.test(text),
