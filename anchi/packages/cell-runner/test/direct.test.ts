@@ -358,4 +358,8 @@ it('recognizes a fetch and a CONNECT strictly', () => {
   for (const line of ['CONNECT github.com:22', 'GET http://x/', 'CONNECT [::1]:443'])
     expect(connectTarget(head(line)), line).toBeNull();
   expect(connectTarget(Buffer.concat([head('CONNECT a.b:443'), Buffer.from('x')]))).toBeNull();
+  expect(connectTarget(head('CONNECT a.b:443').subarray(0, -2))).toBeNull();
+  expect(
+    connectTarget(Buffer.concat([head('CONNECT a.b:443'), Buffer.from('x\r\n\r\n')])),
+  ).toBeNull();
 });
