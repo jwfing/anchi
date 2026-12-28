@@ -29,7 +29,7 @@ export function DeleteAgentAction({ agentId }: { agentId: string }) {
 
 /** Kept outside the agent view so cleanup warnings survive the agent disappearing from Team. */
 export function DeleteAgentDialog({ agentId, onClose }: { agentId: string; onClose(): void }) {
-  const { server, call } = useApp();
+  const { call } = useApp();
   const [state, setState] = useState<State>({ kind: 'loading' });
   const [typed, setTyped] = useState('');
   const [attempt, setAttempt] = useState(0);
@@ -80,9 +80,6 @@ export function DeleteAgentDialog({ agentId, onClose }: { agentId: string; onClo
       <h2 id={title}>
         {state.kind === 'done' ? 'Agent removed' : `Delete @${sanitizeLine(agentId)}?`}
       </h2>
-      <p className="small muted">
-        Machine: {sanitizeLine(server.label)} ({sanitizeLine(server.name)})
-      </p>
       {state.kind === 'loading' && <p>Loading deletion preview…</p>}
       {state.kind === 'failed' && (
         <div className="banner banner-error">{sanitizeLine(state.error)}</div>

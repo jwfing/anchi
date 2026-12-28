@@ -252,8 +252,8 @@ The cell manager refuses the removal while the agent has a cell or anything unde
 
 ## Teams, approvals, triggers and skills
 
-A team can span local and remote machines as equal peers: configure **Settings → Peer team**,
-join one trusted member and select its agents in Delegation. See
+A team can span local and remote machines as equal peers: join one trusted
+member with `anchi team` and select its agents in Delegation. See
 [Equal peer teams](REMOTE_SERVER.md#equal-peer-teams) for reachability, permissions and recovery.
 
 The older coordinator mode remains available: keep one daemon as its coordinator and add members

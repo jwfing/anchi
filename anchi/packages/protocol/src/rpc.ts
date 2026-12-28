@@ -328,10 +328,27 @@ export interface HostStatus {
   connectors: string[];
 }
 
+/** The services that make cloud sandboxes. */
+export type CloudProvider = 'instabox';
+
+/** Where task sandboxes run, as `sandboxes` in settings.yaml says. */
+export interface SandboxSettingsInfo {
+  /** False: no task can run on this computer yet. */
+  on: boolean;
+  cloud: CloudProvider | null;
+  /** Where task agents run unless their conductor chooses; null: not the same for every role. */
+  taskAgents: 'local' | 'remote' | null;
+  /** Agents and roles with an entry of their own in the older form, which a change here drops. */
+  exceptions: string[];
+  /** The older form, saying that agents run in the cloud too; a change here brings them back. */
+  agentsInCloud?: boolean;
+  providers: CloudProvider[];
+}
+
 /** One place this daemon makes task sandboxes in, as `sandboxes` in settings.yaml names them. */
 export interface SandboxPlaceStatus {
   place: 'local' | 'remote';
-  backend: 'sbx' | 'instabox';
+  backend: 'sbx' | CloudProvider;
   /** Tasks run here when neither their agent's or role's entry nor a conductor says otherwise. */
   default: boolean;
   /** Agents and roles whose tasks run here by their own entry. */
@@ -955,6 +972,12 @@ export interface Methods {
   'host.status': [Record<string, never>, HostStatus];
   /** Asks each place whether it can make sandboxes now. Empty: none here, or this is a server. */
   'sandboxes.status': [Record<string, never>, SandboxPlaceStatus[]];
+  'sandboxes.settings': [Record<string, never>, SandboxSettingsInfo];
+  /** Writes `sandboxes` in settings.yaml; it holds for the sandboxes made from then on. */
+  'sandboxes.update': [
+    { cloud: CloudProvider | null; taskAgents: 'local' | 'remote' },
+    SandboxSettingsInfo,
+  ];
   /**
    * Writes the sandbox and trust settings of Claude Code and Codex and the shims, after the
    * user confirmed in a dialog; refuses settings Anchi did not write. Needs the proxy running.

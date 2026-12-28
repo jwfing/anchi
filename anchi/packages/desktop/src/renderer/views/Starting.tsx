@@ -25,11 +25,7 @@ export function startChecklist(
   agents: number,
 ): Check[] {
   const service: CheckState =
-    server.status === 'connected'
-      ? 'done'
-      : server.status === 'connecting' || server.status === 'installing'
-        ? 'now'
-        : 'fail';
+    server.status === 'connected' ? 'done' : server.status === 'connecting' ? 'now' : 'fail';
   const up = service === 'done';
   const room: CheckState = !up
     ? 'wait'
@@ -45,16 +41,7 @@ export function startChecklist(
       title: 'Background service',
       detail: 'Keeps agents working when this window is closed',
       state: service,
-      status:
-        service === 'done'
-          ? 'Running'
-          : service === 'now'
-            ? 'Starting…'
-            : server.status === 'disconnected'
-              ? 'Disconnected'
-              : server.status === 'needs-setup'
-                ? 'Not installed'
-                : 'Did not start',
+      status: service === 'done' ? 'Running' : service === 'now' ? 'Starting…' : 'Did not start',
     },
     {
       id: 'room',
@@ -91,27 +78,16 @@ export function startChecklist(
   ];
 }
 
-/** In place of a view while its machine is not up: what is starting, and the one thing to do. */
+/** In place of a view while the daemon is not up: what is starting, and the one thing to do. */
 export function StartingView() {
-  const { server, model, act, setView } = useApp();
+  const { server, model, act } = useApp();
   const checks = startChecklist(
     server,
     model.setup,
-    model.agents.filter((a) => a.id !== 'builder' && !a.peer).length,
+    model.agents.filter((a) => a.id !== 'builder' && !a.role).length,
   );
-  const where = server.name === 'local' ? 'this computer' : sanitizeLine(server.label);
-  const starting = server.status === 'connecting' || server.status === 'installing';
-  const title = starting
-    ? server.status === 'installing'
-      ? `Installing Anchi on ${where}`
-      : 'Starting Anchi'
-    : server.status === 'needs-setup'
-      ? `Anchi is not installed on ${where} yet`
-      : server.status === 'disconnected'
-        ? `${where[0]!.toUpperCase()}${where.slice(1)} is disconnected`
-        : server.name === 'local'
-          ? 'The background service did not start'
-          : `Anchi cannot reach ${where}`;
+  const starting = server.status === 'connecting';
+  const title = starting ? 'Starting Anchi' : 'The background service did not start';
   return (
     <main className="main starting">
       <div className="starting-col">
@@ -120,11 +96,7 @@ export function StartingView() {
           <span className="muted">
             {starting
               ? 'Usually ready in about ten seconds.'
-              : server.status === 'needs-setup'
-                ? 'Install it from Machines to run agents there.'
-                : server.status === 'disconnected'
-                  ? 'Its agents and tasks keep running; this window stopped listening.'
-                  : sanitizeLine(server.error ?? 'Nothing was changed.')}
+              : sanitizeLine(server.error ?? 'Nothing was changed.')}
           </span>
         </div>
         <div className="checklist">
@@ -149,21 +121,12 @@ export function StartingView() {
         </div>
         {!starting && (
           <div className="row gap">
-            {server.status !== 'needs-setup' && (
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => void act(() => window.anchi.connectServer(server.name, true))}
-              >
-                {server.status === 'disconnected' ? 'Connect' : 'Try again'}
-              </button>
-            )}
             <button
               type="button"
-              className="btn"
-              onClick={() => setView({ kind: 'settings', section: 'machines' })}
+              className="btn btn-primary"
+              onClick={() => void act(() => window.anchi.reconnect())}
             >
-              Open Machines
+              Try again
             </button>
           </div>
         )}

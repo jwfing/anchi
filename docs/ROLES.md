@@ -55,7 +55,7 @@ It gets the tools `anchi_list_roles`, `anchi_spawn`, `anchi_send_to_task`, `anch
 
 - It gives a role's access or less. Anything more is refused by the daemon, and the proxy enforces the levels outside the sandbox. When you narrow a role's file, task agents that exist are held to it from their next turn.
 - `comment` holds for the one pull request it named.
-- Where a task agent runs is no part of its role: `place` is `local` or `remote`, by default what [`sandboxes`](HOST_PLACEMENT.md#agents-in-task-sandboxes) says for the role, and only what it names. The task stays there when it goes on later. Tell the conductor in its prompt when to choose which.
+- Where a task agent runs is no part of its role: `place` is `local` or `remote`, by default what [`sandboxes`](HOST_PLACEMENT.md#agents-in-task-sandboxes) says for task agents, and the cloud only when a provider is on. The task stays there when it goes on later. Tell the conductor in its prompt when to choose which.
 - A task agent cannot make others or delegate, and high-risk operations such as merging wait for you.
 - It reaches only the task agents of its own task. A task makes at most ten, with sixty turns for all together.
 

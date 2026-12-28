@@ -19,7 +19,7 @@ export const TEMPLATES: {
   title: string;
   about: string;
   needs: string[];
-  /** Its connectors are services that only a remote server has. */
+  /** Its connectors are services that task sandboxes cannot use yet. */
   server?: true;
   /** A conductor, whose roles need task sandboxes. */
   host?: true;
@@ -183,8 +183,8 @@ export function BuilderView() {
 }
 
 /**
- * Where a new agent starts: a template (a request the user can still edit), a blank agent with
- * no model call, or, for a team on several machines, a member that runs on another one.
+ * Where a new agent starts: a template (a request the user can still edit) or a blank agent
+ * with no model call.
  */
 function Starters({
   onTemplate,
@@ -193,44 +193,23 @@ function Starters({
   onTemplate: (request: string) => void;
   account?: string;
 }) {
-  const { act, dispatch, server, call, model } = useApp();
+  const { act, dispatch, call, model } = useApp();
   const host = onHost(model.setup);
   const [agentId, setAgentId] = useState('');
   const [runtime, setRuntime] = useState<RuntimeId>(
     account === 'claude-code' || (account === 'hermes' && !host) ? account : 'codex',
   );
-  const [nodes, setNodes] = useState<{ name: string; target: string }[]>([]);
-  const [node, setNode] = useState('');
-  const [worker, setWorker] = useState('');
   const [blank, setBlank] = useState(false);
   const [team, setTeam] = useState<string[]>([]);
   const { roles } = useRoles();
-  useEffect(() => {
-    let current = true;
-    setNode('');
-    setNodes([]);
-    if (server.status !== 'connected') return;
-    void call('team.nodes')
-      .then((value) => {
-        if (current) setNodes(value);
-      })
-      .catch(() => undefined);
-    return () => {
-      current = false;
-    };
-  }, [call, server.status, server.name]);
-  const valid =
-    /^[a-z0-9][a-z0-9-]{0,39}$/.test(agentId) &&
-    (!node || /^[a-z0-9][a-z0-9-]{0,39}$/.test(worker));
+  const valid = /^[a-z0-9][a-z0-9-]{0,39}$/.test(agentId);
   const preview = async () => {
     const proposal = await act(() =>
-      node
-        ? call('team.preview', { agentId, execution: { server: node, agent: worker } })
-        : call('agents.createPreview', {
-            agentId,
-            runtime,
-            ...(team.length ? { roles: team } : {}),
-          }),
+      call('agents.createPreview', {
+        agentId,
+        runtime,
+        ...(team.length ? { roles: team } : {}),
+      }),
     );
     if (proposal) dispatch({ type: 'proposal', proposal });
   };
@@ -293,55 +272,25 @@ function Starters({
                 onChange={(e) => setAgentId(e.target.value.toLowerCase())}
               />
             </label>
-            {nodes.length > 0 && (
-              <label className="field">
-                <span className="small muted">Runs on</span>
-                <select value={node} onChange={(e) => setNode(e.target.value)}>
-                  <option value="">This machine</option>
-                  {nodes.map((n) => (
-                    <option key={n.name} value={n.name}>
-                      {n.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-            {node ? (
-              <label className="field">
-                <span className="small muted">Existing agent on {sanitizeLine(node)}</span>
-                <input
-                  value={worker}
-                  placeholder="developer"
-                  onChange={(e) => setWorker(e.target.value.toLowerCase())}
-                />
-              </label>
-            ) : (
-              <label className="field">
-                <span className="small muted">AI account</span>
-                <select value={runtime} onChange={(e) => setRuntime(e.target.value as RuntimeId)}>
-                  <option value="codex">ChatGPT (Codex)</option>
-                  <option value="claude-code">Claude (Claude Code)</option>
-                  {!host && <option value="hermes">Other provider (Hermes)</option>}
-                </select>
-              </label>
-            )}
+            <label className="field">
+              <span className="small muted">AI account</span>
+              <select value={runtime} onChange={(e) => setRuntime(e.target.value as RuntimeId)}>
+                <option value="codex">ChatGPT (Codex)</option>
+                <option value="claude-code">Claude (Claude Code)</option>
+                {!host && <option value="hermes">Other provider (Hermes)</option>}
+              </select>
+            </label>
             <button type="button" className="btn" disabled={!valid} onClick={() => void preview()}>
               Review
             </button>
           </div>
-          {!node && host && !!roles?.length && (
+          {host && !!roles?.length && (
             <div className="col">
               <span className="small muted">
                 Roles it makes task agents from. With none, it does the work itself.
               </span>
               <RoleChoices roles={roles} value={team} onChange={setTeam} />
             </div>
-          )}
-          {node && (
-            <p className="small muted">
-              The member uses that machine’s agent and its access. Tasks, results and approvals
-              appear in this team.
-            </p>
           )}
         </div>
       )}
@@ -461,7 +410,7 @@ function ProposalPanel({ proposal: p }: { proposal: BuilderProposal }) {
         </details>
         <p className="small muted">
           Nothing is granted until you {p.kind === 'create' ? 'create the agent' : 'apply this'}. A
-          new teammate or another machine is confirmed in a system dialog.
+          new teammate is confirmed in a system dialog.
         </p>
       </div>
       <div className="panel-actions">

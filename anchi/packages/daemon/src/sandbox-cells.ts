@@ -36,6 +36,15 @@ import {
   STEP_MS,
 } from './sandbox.ts';
 import { InstaboxBackend } from './sandbox-instabox.ts';
+import {
+  BACKENDS,
+  type BackendName,
+  configuredBackend,
+  enabledBackends,
+  placeOf,
+  type SandboxPlace,
+  type SandboxSettings,
+} from './sandbox-settings.ts';
 import { sandboxTools, ToolCache } from './sandbox-tools.ts';
 
 /**
@@ -43,38 +52,6 @@ import { sandboxTools, ToolCache } from './sandbox-tools.ts';
  * `anchi-cell start|list|reap|stop|skills|purge-agent|audit` do on a server. There are no images
  * to build: a sandbox gets its tools when it starts, and an agent with its own image is refused.
  */
-
-export const BACKENDS = ['sbx', 'instabox'] as const;
-export type BackendName = (typeof BACKENDS)[number];
-
-/** `sandboxes` in ~/.anchi/settings.yaml: a backend, or a default with exceptions per agent. */
-export interface SandboxSettings {
-  default: BackendName;
-  agents: Record<string, BackendName>;
-}
-
-/** Where a sandbox runs, as conductors name it: on this computer, or on a remote machine. */
-export const PLACES = ['local', 'remote'] as const;
-export type SandboxPlace = (typeof PLACES)[number];
-const placeOf = (backend: BackendName): SandboxPlace =>
-  backend === 'instabox' ? 'remote' : 'local';
-
-/** Undefined when the user has not turned sandboxes on; a setting it cannot read throws. */
-export function sandboxSettings(value: unknown): SandboxSettings | undefined {
-  if (value === undefined || value === null || value === false) return undefined;
-  const backend = (v: unknown): BackendName => {
-    if (BACKENDS.includes(v as BackendName)) return v as BackendName;
-    throw new Error(`settings.yaml: sandboxes must be ${BACKENDS.join(' or ')}`);
-  };
-  if (typeof value === 'string') return { default: backend(value), agents: {} };
-  const { default: fallback, agents } = value as { default?: unknown; agents?: unknown };
-  return {
-    default: backend(fallback),
-    agents: Object.fromEntries(
-      Object.entries((agents ?? {}) as Record<string, unknown>).map(([id, v]) => [id, backend(v)]),
-    ),
-  };
-}
 
 /** From nothing, a remote sandbox builds its image; the cell's runner answers only after that. */
 export const SANDBOX_START_MS = 15 * 60_000;
@@ -165,6 +142,8 @@ interface Trace {
 export interface SandboxCellsOptions {
   paths: HostPaths;
   settings: SandboxSettings;
+  /** Whether an id is a role's, for the place of its tasks. */
+  isRole?: (id: string) => boolean;
   registrar: SandboxRegistrar;
   log?: (line: string) => void;
   /** Tells the user something in the task's transcript. */
@@ -191,9 +170,11 @@ export class SandboxCells {
   private readonly log: (line: string) => void;
   private readonly runnerDir: string;
   private readonly exists: (task: string) => boolean;
+  private settings: SandboxSettings;
 
   constructor(private readonly opts: SandboxCellsOptions) {
     const { paths } = opts;
+    this.settings = opts.settings;
     this.log = opts.log ?? (() => {});
     this.exists = opts.exists ?? (() => true);
     this.cache = opts.cache ?? new ToolCache(join(paths.root, 'tools'));
@@ -204,9 +185,13 @@ export class SandboxCells {
     };
   }
 
+  /** For the sandboxes made from now on; those that are there stay where they are. */
+  configure(settings: SandboxSettings): void {
+    this.settings = settings;
+  }
+
   private configured(agent: string): BackendName {
-    const { settings } = this.opts;
-    return (Object.hasOwn(settings.agents, agent) && settings.agents[agent]) || settings.default;
+    return configuredBackend(this.settings, agent, this.opts.isRole?.(agent) ?? false);
   }
 
   /** The place chosen for the task, unless the user has turned it off since. */
@@ -215,16 +200,13 @@ export class SandboxCells {
     return this.enabled().find((b) => placeOf(b) === place) ?? this.configured(agent);
   }
 
-  /** The backends the settings name: no other is ever used, as a remote one costs money. */
   private enabled(): BackendName[] {
-    const { settings } = this.opts;
-    const named = new Set([settings.default, ...Object.values(settings.agents)]);
-    return BACKENDS.filter((b) => named.has(b));
+    return enabledBackends(this.settings);
   }
 
   /** Whether each place can make sandboxes now, and which agents' tasks go there. */
   async status(): Promise<SandboxPlaceStatus[]> {
-    const { settings } = this.opts;
+    const { settings } = this;
     return Promise.all(
       this.enabled().map(async (backend) => {
         const problem = await this.backends[backend].check().then(

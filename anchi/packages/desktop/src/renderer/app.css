@@ -514,47 +514,9 @@ h2 {
   justify-content: center;
 }
 
-.team-group {
-  min-width: 0;
-  flex: none;
-}
-.team-host {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px;
-  margin: 4px 0;
-  border-radius: 8px;
-  cursor: pointer;
-  list-style: none;
-  font-size: 12px;
-}
-.team-host::-webkit-details-marker {
-  display: none;
-}
-.team-host:hover {
-  background: var(--subtle);
-}
-.team-host:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
 .team-chevron {
   flex: none;
   color: var(--muted);
-}
-.team-group[open] > .team-host .team-chevron {
-  transform: rotate(90deg);
-}
-.team-host-count {
-  flex: none;
-  min-width: 24px;
-  padding: 2px 6px;
-  border-radius: 6px;
-  background: var(--ground);
-  color: var(--muted);
-  text-align: center;
-  font-variant-numeric: tabular-nums;
 }
 .section-label {
   font-size: 11px;
@@ -1163,9 +1125,6 @@ h2 {
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
-}
-.approval-machine {
-  color: #d8d3c6;
 }
 .approval-left {
   margin-left: auto;
@@ -1796,123 +1755,16 @@ h2 {
   color: var(--danger);
 }
 
-.server-tag {
-  flex: none;
-  margin-left: 8px;
-  font-family: var(--mono);
-  font-weight: 500;
-}
-
-.machine-content {
+.main-content {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
 }
-.machine-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 20px;
-  border-bottom: 1px solid var(--line);
-}
-.machine-body {
+.main-body {
   display: flex;
   flex: 1;
   min-height: 0;
-}
-.machine-picker {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  border: 1px solid var(--line-strong);
-  border-radius: 10px;
-  background: var(--surface);
-  color: var(--ink-2);
-  box-shadow: 0 1px 2px #3a302008;
-}
-.machine-picker:focus-within {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-.machine-picker select {
-  appearance: none;
-  border: 0;
-  border-radius: inherit;
-  outline: none;
-  background: transparent;
-  padding: 10px 36px;
-  font-weight: 600;
-  color: inherit;
-  cursor: pointer;
-}
-.machine-picker > svg {
-  position: absolute;
-  pointer-events: none;
-}
-.machine-picker > svg:first-child {
-  left: 12px;
-}
-.machine-picker > svg:last-child {
-  right: 12px;
-}
-.machine-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 16px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  margin-top: 10px;
-  padding: 6px 12px 6px 6px;
-}
-.machine-row.selected {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-.machine-choice {
-  flex: 1;
-  min-width: 220px;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  border: none;
-  border-radius: 8px;
-  background: transparent;
-  text-align: left;
-  padding: 10px;
-}
-.machine-choice:hover {
-  background: #47705f0d;
-}
-.machine-icon {
-  display: inline-flex;
-  flex: none;
-  padding: 10px;
-  border-radius: 10px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  color: var(--accent);
-}
-.machine-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--muted);
-}
-.machine-choice > svg {
-  color: var(--accent);
-  flex: none;
-}
-.machine-actions {
-  flex: none;
-  margin-left: auto;
-}
-.machine-error {
-  flex-basis: 100%;
-  margin: 0 10px 8px;
-  overflow-wrap: anywhere;
 }
 .dot-disconnected {
   background: var(--muted);
@@ -2491,7 +2343,7 @@ h3 {
   padding: 6px 0;
 }
 
-/* While a machine is not up: what is starting, in order. */
+/* While the daemon is not up: what is starting, in order. */
 .starting {
   align-items: center;
   justify-content: center;

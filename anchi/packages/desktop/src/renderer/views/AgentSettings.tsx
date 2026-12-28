@@ -100,29 +100,10 @@ export function AgentSettingsView({
   return (
     <div className="agent-settings">
       <div className="scroll settings-form">
-        {fixed.execution && (
-          <section className="card">
-            <h2>Runs on another machine</h2>
-            <p>
-              @{sanitizeLine(agentId)} runs as @{sanitizeLine(fixed.execution.agent)} on{' '}
-              <strong>{sanitizeLine(fixed.execution.server)}</strong>.
-            </p>
-            <p>
-              Manage its AI account, instructions, connections, skills and security policy on that
-              machine. Its credentials stay there.
-            </p>
-            <p>That machine’s agent must also be allowed the teammates selected here.</p>
-            <p className="small muted">
-              Use New agent to change this member’s name, description or machine. Existing tasks
-              keep their original machine.
-            </p>
-          </section>
-        )}
-
         {access && (
           <div className="access-grid">
             <div className="col gap-m">
-              {!fixed.execution && (
+              {
                 <>
                   <section className="card">
                     <h2>Connections{from('connectors')}</h2>
@@ -142,7 +123,7 @@ export function AgentSettingsView({
                           <span className="strong">{connectorName(c.id)}</span>
                           <span className="small muted grow">
                             {c.unsupported
-                              ? 'works on a remote server only: tasks fail here'
+                              ? 'does not work in task sandboxes yet: tasks fail'
                               : c.connected === false
                                 ? 'not connected yet: connect it in Settings'
                                 : ''}
@@ -167,9 +148,9 @@ export function AgentSettingsView({
                       ))}
                   </section>
                 </>
-              )}
+              }
 
-              {!fixed.execution && draft.roles && (roles?.length || draft.roles.length > 0) && (
+              {draft.roles && (roles?.length || draft.roles.length > 0) && (
                 <section className="card">
                   <h2>Roles{from('roles')}</h2>
                   <p className="small muted">
@@ -188,26 +169,19 @@ export function AgentSettingsView({
               <section className="card">
                 <h2>Teammates{from('delegates')}</h2>
                 <p className="small muted">
-                  Other long-lived agents @{sanitizeLine(agentId)} may hand work to, here or on
-                  another machine. Handing off never passes its own access along: each teammate
-                  keeps its own.
+                  Other long-lived agents @{sanitizeLine(agentId)} may hand work to. Handing off
+                  never passes its own access along: each teammate keeps its own.
                 </p>
                 <DelegationChoices
                   agentId={agentId}
                   agents={inventory.agents}
-                  labels={Object.fromEntries(
-                    (inventory.peerAgents ?? []).map((a) => [
-                      a.id,
-                      `@${a.id.split('/')[1]} · ${a.machine}${a.online ? '' : ' (offline)'}`,
-                    ]),
-                  )}
                   value={draft.delegates}
                   legacy={fixed.delegates}
                   onChange={(delegates) => edit({ delegates })}
                 />
               </section>
 
-              {!fixed.execution && highRiskIds.length > 0 && (
+              {highRiskIds.length > 0 && (
                 <section className="card">
                   <h2>Without asking{from('highRisk')}</h2>
                   <p className="small muted">
@@ -235,7 +209,7 @@ export function AgentSettingsView({
               )}
             </div>
 
-            {!fixed.execution && (
+            {
               <aside className="plain-words" aria-label="In plain words">
                 <span className="row gap-s strong">
                   <Icon name="shield" size={16} /> In plain words
@@ -250,11 +224,11 @@ export function AgentSettingsView({
                   Follows what is selected on the left, before you save.
                 </span>
               </aside>
-            )}
+            }
           </div>
         )}
 
-        {!access && !fixed.execution && (
+        {!access && (
           <>
             <section className="card">
               <h2>Name</h2>
@@ -288,7 +262,7 @@ export function AgentSettingsView({
                         <option key={r.id} value={r.id}>
                           {accountName(r.id)} ({runtimeName(r.id)})
                           {r.unsupported
-                            ? ' · remote server only'
+                            ? ' · not in task sandboxes yet'
                             : r.connected === false
                               ? ' · not set up'
                               : ''}
@@ -414,7 +388,7 @@ export function AgentSettingsView({
                 <h2>Websites it may reach</h2>
                 {fixed.egress === null ? (
                   <p className="small muted">
-                    Any public website. This machine’s Anchi cannot change that from here yet.
+                    Any public website. This Anchi cannot change that from here yet.
                   </p>
                 ) : (
                   <>
@@ -683,7 +657,7 @@ export function Schedules({
   onChange,
 }: {
   value: TriggerSetting[];
-  /** Whether checks for new items run on this machine. */
+  /** Whether checks for new items run here. */
   polls?: boolean;
   onChange: (next: TriggerSetting[]) => void;
 }) {
@@ -746,7 +720,7 @@ export function Schedules({
           <div key={i} className="schedule">
             {!polls && (
               <span className="small tone-warn">
-                Checks for new items run on a remote server only. This one does nothing here.
+                Checks for new items do not run with task sandboxes yet. This one does nothing.
               </span>
             )}
             <div className="row gap wrap">
@@ -869,14 +843,12 @@ export function Schedules({
 export function DelegationChoices({
   agentId,
   agents,
-  labels = {},
   value,
   legacy,
   onChange,
 }: {
   agentId: string;
   agents: string[];
-  labels?: Record<string, string>;
   value: string[] | undefined;
   legacy: string[];
   onChange(value: string[]): void;
@@ -884,17 +856,13 @@ export function DelegationChoices({
   if (value === undefined)
     return (
       <p className="small muted">
-        Delegates to: {legacy.map((id) => `@${sanitizeLine(id)}`).join(', ') || 'none'}. Update this
-        machine’s daemon to edit delegation here.
+        Delegates to: {legacy.map((id) => `@${sanitizeLine(id)}`).join(', ') || 'none'}. Update
+        Anchi to edit delegation here.
       </p>
     );
   const choices = [...new Set([...agents, ...value])].filter((id) => id !== agentId);
   if (!choices.length)
-    return (
-      <p className="small muted">
-        Create another agent or join a peer machine to delegate work to it.
-      </p>
-    );
+    return <p className="small muted">Create another agent to delegate work to it.</p>;
   return (
     <>
       {choices.map((id) => {
@@ -907,7 +875,7 @@ export function DelegationChoices({
               disabled={!checked && value.length >= 50}
               onChange={() => onChange(checked ? value.filter((d) => d !== id) : [...value, id])}
             />
-            <span className="strong">{sanitizeLine(labels[id] ?? `@${id}`)}</span>
+            <span className="strong">@{sanitizeLine(id)}</span>
             {!agents.includes(id) && (
               <span className="small tone-warn">unavailable team member</span>
             )}

@@ -17,7 +17,7 @@ export interface Model {
   approvals: Approval[];
   /** Builder proposals waiting for a decision, by the agent they create or change. */
   proposals: Record<string, BuilderProposal>;
-  /** The machine's setup status as last read: whether its vault is locked, what is connected. */
+  /** The daemon's setup status as last read: whether its vault is locked, what is connected. */
   setup?: SetupStatus;
 }
 
@@ -28,20 +28,6 @@ export const EMPTY_MODEL: Model = {
   approvals: [],
   proposals: {},
 };
-
-export type Fleet = Record<string, Model>;
-export type FleetAction =
-  { type: 'machine'; server: string; action: Action } | { type: 'retain'; servers: string[] };
-
-/** Daemon-local ids may repeat on another machine, including task and approval ids. */
-export function reduceFleet(fleet: Fleet, action: FleetAction): Fleet {
-  if (action.type === 'retain') {
-    return Object.fromEntries(
-      Object.entries(fleet).filter(([name]) => action.servers.includes(name)),
-    );
-  }
-  return { ...fleet, [action.server]: reduce(fleet[action.server] ?? EMPTY_MODEL, action.action) };
-}
 
 export type Action =
   | { type: 'agents'; agents: AgentSummary[] }
@@ -69,7 +55,8 @@ function append(known: StoredEvent[] | undefined, more: StoredEvent[]): StoredEv
 export function reduce(model: Model, action: Action): Model {
   switch (action.type) {
     case 'agents':
-      return { ...model, agents: action.agents };
+      // Agents of another machine, from a daemon still in a team, cannot be opened here.
+      return { ...model, agents: action.agents.filter((a) => !a.peer) };
     case 'tasks': {
       const tasks = action.replace ? {} : { ...model.tasks };
       for (const t of action.tasks) tasks[t.id] = t;
@@ -157,7 +144,7 @@ export interface TaskLine {
 export function taskLines(model: Model, remote: boolean): TaskLine[] {
   const rank = { error: 0, approval: 1, working: 2, queued: 2 };
   return model.agents
-    .filter((a) => a.role && !a.peer)
+    .filter((a) => a.role)
     .flatMap((agent) =>
       agentTasks(model, agent.id).flatMap((task): TaskLine[] => {
         if (isRemote(agent, task.id) !== remote) return [];
@@ -186,18 +173,7 @@ export function taskFamily(model: Model, task: TaskRow): { task: TaskRow; depth:
       .filter((t) => t.parentId === parent.id && t.id !== parent.id)
       .flatMap((t) => walk(t, depth + 1)),
   ];
-  // Older tasks may not be loaded, or belong to another machine: then what is known hangs together.
+  // Older tasks may not be loaded: then what is known hangs together.
   const root = all.find((t) => t.id === task.rootId) ?? task;
   return walk(root, 0);
-}
-
-/** Whether an agent has work under way: a turn running or queued, or a write that waits for you. */
-export function agentActive(model: Model, agent: AgentSummary): boolean {
-  return (
-    agent.running > 0 ||
-    agent.queued > 0 ||
-    model.approvals.some((a) => a.agent === agent.id) ||
-    // Another machine's agent reports no counts; the tasks it was given from here say it.
-    agentTasks(model, agent.id).some((t) => t.status === 'running' || t.status === 'queued')
-  );
 }

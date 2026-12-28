@@ -1,4 +1,3 @@
-import { peerNetworkConfigSchema, peerRecordSchema, peerNodeSchema } from '@anchi/protocol';
 import { autoPublishWarning } from '@anchi/core/publish';
 import {
   addedAccess,
@@ -16,13 +15,14 @@ import type {
   AgentSettings,
   AgentSummary,
   BuilderProposal,
+  CloudProvider,
   MethodName,
   Notifications,
-  PeerDirectory,
   RoleInfo,
   RolePatch,
   RoleSettings,
   RuntimeId,
+  SandboxSettingsInfo,
   ServiceConnectorId,
   SetupStatus,
   TaskRow,
@@ -36,11 +36,6 @@ import type {
  */
 export const DESKTOP_METHODS: ReadonlySet<MethodName> = new Set<MethodName>([
   'daemon.status',
-  'peers.configure',
-  'peers.identity',
-  'peers.directory',
-  'peers.admit',
-  'peers.remove',
   'agents.list',
   'agents.settings',
   'agents.createPreview',
@@ -48,8 +43,6 @@ export const DESKTOP_METHODS: ReadonlySet<MethodName> = new Set<MethodName>([
   'roles.get',
   'roles.update',
   'roles.create',
-  'team.nodes',
-  'team.preview',
   'agents.update',
   'agents.allowHost',
   'agents.deletePreview',
@@ -78,6 +71,8 @@ export const DESKTOP_METHODS: ReadonlySet<MethodName> = new Set<MethodName>([
   'setup.prepare',
   'host.status',
   'sandboxes.status',
+  'sandboxes.settings',
+  'sandboxes.update',
   'host.enable',
   'host.disable',
   'connectors.set',
@@ -148,16 +143,22 @@ export function githubSource(source: unknown): boolean {
   }
 }
 
+/** The choice of Settings → Sandboxes: the dialog about costs relies on it, so nothing else passes. */
+function sandboxChoice(p: object): { cloud: CloudProvider | null; taskAgents: string } {
+  const { cloud, taskAgents, ...rest } = p as Record<string, unknown>;
+  if (
+    (cloud !== null && cloud !== 'instabox') ||
+    (taskAgents !== 'local' && taskAgents !== 'remote') ||
+    Object.keys(rest).length
+  )
+    throw new Error('choose where tasks run');
+  return { cloud, taskAgents };
+}
+
 /** Parameters the window may not choose, by method. */
 const PARAMS: Partial<Record<MethodName, (params: object) => void>> = {
-  'peers.configure': (p) => {
-    peerNetworkConfigSchema.parse(p);
-  },
-  'peers.admit': (p) => {
-    peerRecordSchema.parse((p as { record?: unknown }).record);
-  },
-  'peers.remove': (p) => {
-    peerNodeSchema.parse((p as { node?: unknown }).node);
+  'sandboxes.update': (p) => {
+    sandboxChoice(p);
   },
   'connectors.awsProfile': (p) => {
     const profile = (p as { profile?: unknown }).profile;
@@ -309,28 +310,33 @@ export async function confirmation(
   call: { method: MethodName; params: object },
   read: Read,
 ): Promise<Confirmation | undefined> {
-  if (call.method === 'peers.configure') {
-    const p = peerNetworkConfigSchema.parse(call.params);
+  if (call.method === 'sandboxes.update') {
+    const next = sandboxChoice(call.params);
+    const now = (await read('sandboxes.settings', {})) as SandboxSettingsInfo;
+    const billed = next.cloud !== null && next.cloud !== now.cloud;
+    const replaced = now.exceptions.map((id) => `@${sanitizeLine(id)}`).join(', ');
+    // Changing back and forth between places that are on costs nothing new.
+    if (now.on && !billed && !replaced && !now.agentsInCloud) return undefined;
+    const detail = [
+      billed &&
+        `Anchi may make machines at ${next.cloud} for tasks, one per task, with your ${next.cloud} login on this computer. They are billed to your account there. Each is deleted after its task.`,
+      !now.on &&
+        'Tasks run in Docker Sandboxes on this computer, which must be installed. Anchi copies your Claude Code and Codex logins from this computer into its vault, so that agents can think with them; a sandbox never holds the login itself.',
+      replaced &&
+        `settings.yaml names a place for ${replaced}. Those entries are replaced by the choices on this page.`,
+      now.agentsInCloud &&
+        'Your own agents, such as a conductor, run on this computer from now on, not in the cloud.',
+    ].filter(Boolean);
     return {
-      message: 'Enable peer networking on this machine?',
-      detail: `Listen on ${p.listen}:${p.port} and advertise ${p.address}. Only enrolled machines with pinned identities can connect. Use an address reachable by every team machine.`,
-      button: 'Configure networking',
+      message: billed
+        ? `Turn on cloud sandboxes at ${next.cloud}?`
+        : now.on
+          ? 'Change where tasks run?'
+          : 'Run tasks in sandboxes on this computer?',
+      detail: detail.join('\n\n'),
+      button: billed ? 'Turn on' : now.on ? 'Change' : 'Turn on sandboxes',
     };
   }
-  if (call.method === 'peers.admit') {
-    const p = peerRecordSchema.parse((call.params as { record: unknown }).record);
-    return {
-      message: `Trust ${sanitizeLine(p.label)} as a team machine?`,
-      detail: `Node ${p.node} at ${p.address}. This grants its daemon authority to assign work, relay approvals for its tasks, and introduce or revoke team machines. Only enroll machines you own and trust. Agent delegation still needs an explicit grant.`,
-      button: 'Join team',
-    };
-  }
-  if (call.method === 'peers.remove')
-    return {
-      message: 'Revoke this machine from the team?',
-      detail: `Node ${(call.params as { node: string }).node}. Revocation spreads to reachable members; disconnected members learn it when they reconnect. Running work on the removed machine is not cancelled. This identity cannot rejoin.`,
-      button: 'Revoke machine',
-    };
   if (call.method === 'builder.apply') {
     const proposal = (await read('builder.proposal', call.params)) as BuilderProposal;
     const {
@@ -528,34 +534,6 @@ export async function confirmation(
     };
   }
   return undefined;
-}
-
-/**
- * What stays of a machine in its team when this app forgets it: every member keeps the team's
- * directory, so forgetting a machine here does not take it out. Empty when the machine is in no
- * team, or cannot say.
- */
-export function teamRemainder(directory: PeerDirectory | undefined, name: string): string {
-  // An older daemon, or one without a peer listener, may answer with something else.
-  const nodes = Array.isArray(directory?.nodes) ? directory.nodes : [];
-  const others = nodes.filter((n) => n.node !== directory?.self);
-  if (!others.length) return '';
-  const labels = others.map((n) => sanitizeLine(n.label).slice(0, 40)).join(', ');
-  return `${name} is in a team with ${labels}. Forgetting it here does not take it out of that team: ${others.length === 1 ? 'that machine goes' : 'those machines go'} on listing its agents, as offline once it is gone. To take it out, revoke it first (Settings → Machines → Link machines into a team).`;
-}
-
-/** The question before the desktop forgets a saved machine. */
-export function forgetQuestion(
-  saved: { name: string; target: string },
-  directory: PeerDirectory | undefined,
-): Confirmation {
-  const name = sanitizeLine(saved.name);
-  const team = teamRemainder(directory, name);
-  return {
-    message: `Forget ${name}?`,
-    detail: `This app stops connecting to ${name} (${sanitizeLine(saved.target)}). Anchi on that machine keeps running with its agents, tasks and accounts; nothing there is deleted.${team ? `\n\n${team}` : ''}`,
-    button: 'Forget machine',
-  };
 }
 
 /** Checks a call from the window, asks what needs asking, then sends it. */

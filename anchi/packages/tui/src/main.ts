@@ -488,6 +488,44 @@ program
       }
     }),
   );
+
+const sandboxes = program
+  .command('sandboxes')
+  .description(
+    'Where tasks run: Docker Sandboxes on this computer, and a cloud provider if chosen',
+  );
+
+async function printSandboxes(client: DaemonClient) {
+  const s = await client.call('sandboxes.settings');
+  if (!s.on) return console.log('off: turn them on with anchi sandboxes set');
+  const words = { local: 'this computer', remote: 'the cloud' };
+  console.log(
+    `cloud: ${s.cloud ?? 'off'} · task agents: ${s.taskAgents ? words[s.taskAgents] : 'differs per role'}`,
+  );
+  for (const p of await client.call('sandboxes.status'))
+    console.log(`${p.backend.padEnd(10)} ${p.problem ? sanitizeLine(p.problem) : 'ready'}`);
+}
+
+sandboxes.action(() => withClient(printSandboxes));
+sandboxes
+  .command('set')
+  .description('Choose the cloud provider and where task agents run by default')
+  .option('--cloud <provider>', 'instabox (billed to your account there) or off')
+  .option('--task-agents <place>', 'local or remote')
+  .action((opts: { cloud?: string; taskAgents?: string }) =>
+    withClient(async (client) => {
+      const now = await client.call('sandboxes.settings');
+      const cloud = opts.cloud === undefined ? now.cloud : opts.cloud === 'off' ? null : opts.cloud;
+      if (cloud && !now.taskAgents && !opts.taskAgents)
+        throw new Error('roles differ now: say --task-agents local or remote');
+      await client.call('sandboxes.update', {
+        cloud: cloud as typeof now.cloud,
+        taskAgents: (opts.taskAgents ?? (cloud ? now.taskAgents : 'local') ?? 'local') as
+          'local' | 'remote',
+      });
+      await printSandboxes(client);
+    }),
+  );
 const workflowCmd = program
   .command('workflow')
   .description('Workflows of agents, from ~/.anchi/workflows, and their runs');

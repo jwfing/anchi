@@ -12,24 +12,11 @@ On the server, the daemon runs inside the guest: it reaches guest root with `sud
 
 ## Set up a server
 
-In the desktop app, open **Settings → Machines → Add a machine** and enter an existing instabox
-machine or SSH host. If Anchi is missing, a native dialog names the machine and offers
-**Initialize**. It downloads the app's matching published release, checks its SHA-256, installs
-`anchi-bridge` and starts the daemon as a systemd user service. A source checkout and Node are
-not needed on either machine. The server needs Linux x86_64 with glibc, systemd, Python 3.11+,
-curl, tar, flock and passwordless sudo. SSH must already work from this computer.
+The desktop app connects to the daemon of your own computer only; use the CLI or the TUI for a server.
 
-After connecting, continue the environment preparation guide and connect a runtime on that
-server. Host credentials are not copied. An instabox server keeps agent data in `/data/anchi`;
-other SSH servers use `/var/lib/anchi`. Desktop initialization leaves the provider's pause
-settings unchanged; configure them as described below for scheduled work. If initialization
-is cancelled or fails, the saved machine keeps an **Initialize** button. Interrupted initial
-installs can be retried with the same app version. Existing configured servers with a damaged
-installation require the source-based repair below; initialization does not restart their tasks.
-
-A machine initialized from the desktop app (or with the public installer) is upgraded from the
-app: **Settings → Machines → Upgrade to <version>**, which refuses while tasks run. See
-[Upgrade a machine from the app](DESKTOP.md#upgrade-a-machine-from-the-app). Machines set up
+Host credentials are not copied. An instabox server keeps agent data in `/data/anchi`; other SSH
+servers use `/var/lib/anchi`. A server installed with the public installer is upgraded there with
+`anchi update`. Machines set up
 with `scripts/remote.sh` run from a copied checkout and are upgraded with it.
 
 For source development, other supported architectures or source-based server updates, from a
@@ -229,14 +216,9 @@ after configuring peers to use distributed delegation.
 ### Connect machines
 
 Each daemon needs a TCP address reachable from every other member, such as a private VPN
-address. An SSH/Instabox connection in Machines gives the desktop owner access; it does not
+address. An SSH or instabox connection gives its owner access; it does not
 create peer reachability. Anchi does not include a relay, tunnel or NAT traversal service.
-Use **Settings → Peer team** on each machine, configure its label, reachable `tls://host:port`,
-listen address and port, then choose one configured machine under **Join with a machine**.
-The app exchanges public identities through your existing owner connections and asks for native
-confirmation on each machine. Credentials and private keys are never exchanged.
-
-Equivalent CLI example, replacing the example addresses with your reachable addresses:
+Join them with the CLI, replacing the example addresses with your reachable addresses:
 
 ```bash
 anchi team network --label local --listen 0.0.0.0 --port 9847 --address tls://100.64.0.1:9847

@@ -8,7 +8,7 @@ import { ConnectorLogo, connectorName } from '../logos.tsx';
 import { accountName, runtimeName } from '../ui.tsx';
 import { Diff } from './Builder.tsx';
 
-/** The selected machine's roles; undefined until it answers, and [] from an older daemon. */
+/** The roles; undefined until it answers, and [] from an older daemon. */
 export function useRoles(): { roles?: RoleInfo[]; refresh: () => void } {
   const { call, server } = useApp();
   const [roles, setRoles] = useState<RoleInfo[]>();
@@ -17,7 +17,7 @@ export function useRoles(): { roles?: RoleInfo[]; refresh: () => void } {
     void call('roles.list')
       .then(setRoles)
       .catch(() => setRoles([]));
-  }, [call, server.status, server.name]);
+  }, [call, server.status]);
   useEffect(refresh, [refresh]);
   return { roles, refresh };
 }
@@ -115,7 +115,7 @@ export function Roles({ role, onOpen }: { role?: string; onOpen: (id?: string) =
       )}
       {!roles && <p className="small muted">Loading…</p>}
       {roles && !roles.length && (
-        <p className="small muted">This machine’s Anchi has no roles yet. Update it to use them.</p>
+        <p className="small muted">This Anchi has no roles yet. Update it to use them.</p>
       )}
       {roles?.map((r) => (
         <div key={r.id} className="check-row role-row">

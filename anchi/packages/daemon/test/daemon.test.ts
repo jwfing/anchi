@@ -3705,10 +3705,38 @@ describe('host placement', () => {
     expect(logs.filter((l) => /cell reap|reaped orphaned/.test(l))).toEqual([]);
   });
 
+  it('turns sandboxes on and changes them without a restart', async () => {
+    const { client } = await start(60_000, undefined, onHost());
+    expect(await client.call('sandboxes.settings')).toMatchObject({ on: false, cloud: null });
+    await expect(
+      client.call('sandboxes.update', { cloud: null, taskAgents: 'remote' }),
+    ).rejects.toThrow('no provider');
+    const off = await client.call('sandboxes.update', { cloud: null, taskAgents: 'local' });
+    expect(off).toMatchObject({ on: true, cloud: null, taskAgents: 'local', exceptions: [] });
+    const vm = daemon!.vm as HostTransport;
+    expect(vm.sandboxes!.places()).toEqual(['local']);
+    await client.call('sandboxes.update', { cloud: 'instabox', taskAgents: 'remote' });
+    expect(vm.sandboxes!.places()).toEqual(['local', 'remote']);
+    expect([vm.sandboxes!.defaultPlace('reviewer'), vm.sandboxes!.defaultPlace('dev')]).toEqual([
+      'remote',
+      'local', // an agent of this name here, not the role
+    ]);
+    // By hand works too, and what cannot be read changes nothing.
+    writeFileSync(join(root, 'settings.yaml'), 'sandboxes: { taskAgents: local }\n');
+    await vi.waitFor(() => expect(vm.sandboxes!.places()).toEqual(['local']), 5000);
+    writeFileSync(join(root, 'settings.yaml'), 'sandboxes: { cloud: other }\n');
+    await vi.waitFor(() => expect(logs.join('\n')).toContain('stay as they were'), 5000);
+    expect(vm.sandboxes!.places()).toEqual(['local']);
+  });
+
   it('is refused on a daemon that runs on a remote server', async () => {
     const { client } = await start();
     expect((await client.call('setup.status')).placement).toBe('local');
     expect(await client.call('sandboxes.status')).toEqual([]);
+    await expect(client.call('sandboxes.settings')).rejects.toThrow(/HOST_PLACEMENT_ONLY/);
+    await expect(
+      client.call('sandboxes.update', { cloud: 'instabox', taskAgents: 'remote' }),
+    ).rejects.toThrow(/HOST_PLACEMENT_ONLY/);
     const { inventory } = await client.call('agents.settings', { agentId: 'dev' });
     expect([...inventory.connectors, ...inventory.runtimes].some((x) => x.unsupported)).toBe(false);
     for (const method of ['host.status', 'host.enable', 'host.disable'] as const) {

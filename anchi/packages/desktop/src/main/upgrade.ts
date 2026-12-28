@@ -6,20 +6,6 @@ import { compareVersions } from './updates.ts';
 import type { ServerState } from '../shared.ts';
 
 /**
- * Runs on a remote release install over SSH. It checks again that no cell runs, updates the
- * installer-managed copy, points the login service at it and restarts the daemon.
- */
-export const REMOTE_UPGRADE = `set -eu
-export PATH="$HOME/.local/bin:$PATH"
-command -v anchi-bridge >/dev/null || { echo 'Anchi is not initialized on this machine.' >&2; exit 1; }
-cells=$(anchi --server local daemon status 2>/dev/null | python3 -c 'import json, sys; print(json.load(sys.stdin)["cells"])')
-[ "$cells" = 0 ] || { echo 'Tasks are running on this machine; upgrade after they finish.' >&2; exit 1; }
-anchi update
-ANCHI_GUEST=local anchi --server local daemon install
-systemctl --user restart anchi-daemon.service
-echo 'The Anchi daemon restarted.'`;
-
-/**
  * Runs on this computer with the CLI as $1. The app starts the stopped daemon again when it
  * reconnects; a login service is rewritten to the new version first.
  */
@@ -53,42 +39,40 @@ export function runScript(command: string, args: string[], label: string): Promi
 }
 
 /** Refuses while a cell runs or a task is queued or running: an upgrade restarts the daemon. */
-async function idle(read: Read, label: string) {
+async function idle(read: Read) {
   const status = (await read('daemon.status', {})) as DaemonStatus;
   const busy = [];
   for (const state of ['running', 'queued'] as const) {
     busy.push(...((await read('tasks.search', { status: state, limit: 1 })) as TaskRow[]));
   }
-  if (status.cells > 0 || busy.length > 0) {
-    throw new Error(`${label} has tasks running. Upgrade it after they finish.`);
-  }
+  if (status.cells > 0 || busy.length > 0)
+    throw new Error('Tasks are running. Upgrade after they finish.');
   return status;
 }
 
-/** Upgrades one machine at a time; the window decides nothing but which machine. */
-export class ServerUpgrade {
-  private running = new Set<string>();
+/** Upgrades the daemon on this computer; the window decides nothing but when. */
+export class Upgrade {
+  private running = false;
 
   constructor(
     private opts: {
-      state(target: string): ServerState | undefined;
+      state(): ServerState;
       latest(): string | null;
-      lease(target: string): { read: Read };
-      pin(target: string): () => void;
+      lease(): { read: Read; check(): void };
       confirm(question: Confirmation): Promise<boolean>;
-      run(target: string): Promise<void>;
-      reconnect(target: string): Promise<void>;
+      run(): Promise<void>;
+      reconnect(): Promise<void>;
       /** Resolves with the state once `ready` holds, or rejects after the timeout. */
-      wait(target: string, ready: (state: ServerState) => boolean): Promise<ServerState>;
+      wait(ready: (state: ServerState) => boolean): Promise<ServerState>;
       changed(): void;
     },
   ) {}
 
-  busy(target: string) {
-    return this.running.has(target);
+  get busy() {
+    return this.running;
   }
 
-  /** The latest release, if a connected machine's daemon is behind it. */
+  /** The latest release, if the connected daemon is behind it. */
   newer(state: ServerState): string | undefined {
     const latest = this.opts.latest();
     return state.status === 'connected' &&
@@ -99,52 +83,41 @@ export class ServerUpgrade {
       : undefined;
   }
 
-  async upgrade(input: unknown): Promise<boolean> {
-    const state = typeof input === 'string' ? this.opts.state(input) : undefined;
-    if (!state) throw new Error('unknown machine: choose a saved machine');
-    const target = state.name;
-    const label = sanitizeLine(state.label);
-    if (this.running.has(target)) throw new Error('an upgrade is already running');
-    const status = await idle(this.opts.lease(target).read, label);
-    if (status.install !== 'release') {
-      throw new Error(
-        `${label} runs Anchi from a source checkout. Upgrade it from the checkout (${
-          target === 'local' ? 'git pull' : `scripts/remote.sh ${target}`
-        }).`,
-      );
-    }
-    const version = this.newer({ ...state, version: status.version });
-    if (!version) throw new Error(`${label} already runs the latest Anchi release.`);
-    const current = this.opts.pin(target);
-    const local = target === 'local';
+  async upgrade(): Promise<boolean> {
+    if (this.running) throw new Error('an upgrade is already running');
+    const lease = this.opts.lease();
+    const status = await idle(lease.read);
+    if (status.install !== 'release')
+      throw new Error('Anchi runs from a source checkout. Upgrade it there with git pull.');
+    const version = this.newer({ ...this.opts.state(), version: status.version });
+    if (!version) throw new Error('This is already the latest Anchi release.');
     if (
       !(await this.opts.confirm({
-        message: `Upgrade ${label} to Anchi ${version}?`,
+        message: `Upgrade Anchi to ${version}?`,
         detail:
-          `Machine: ${label}${local ? '' : ` (${target})`}\nAnchi ${status.version} → ${version}\n\n` +
-          `Anchi installs the verified ${version} release${local ? ', including this app,' : ''} and restarts the daemon, then updates the VM's components, which can take several minutes. ` +
-          'No task may start until it finishes. Agents, task history and credentials are kept.' +
-          (local ? '\n\nReopen Anchi afterwards to use the new app.' : ''),
+          `Anchi ${status.version} → ${version}\n\n` +
+          `Anchi installs the verified ${version} release, including this app, and restarts the daemon. ` +
+          'No task may start until it finishes. Agents, task history and credentials are kept.\n\n' +
+          'Reopen Anchi afterwards to use the new app.',
         button: 'Upgrade',
       }))
     )
       return false;
-    current();
-    this.running.add(target);
+    lease.check();
+    this.running = true;
     this.opts.changed();
     try {
       // A task may have started while the dialog was open.
-      await idle(this.opts.lease(target).read, label);
-      await this.opts.run(target);
-      await this.opts.reconnect(target);
+      await idle(lease.read);
+      await this.opts.run();
+      await this.opts.reconnect();
       await this.opts.wait(
-        target,
         (s) =>
           s.status === 'connected' &&
           !!s.version &&
           (compareVersions(s.version, version) ?? -1) >= 0,
       );
-      const read = this.opts.lease(target).read;
+      const { read } = this.opts.lease();
       const setup = (await read('setup.status', {})) as SetupStatus;
       if (setup.installed && setup.guestOutdated) {
         await read('setup.prepare', {
@@ -154,7 +127,7 @@ export class ServerUpgrade {
       }
       return true;
     } finally {
-      this.running.delete(target);
+      this.running = false;
       this.opts.changed();
     }
   }
