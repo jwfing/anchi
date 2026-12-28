@@ -161,3 +161,43 @@ it('warns about what is not connected or not supported here', () => {
   const again = { access: { aws: 'write' } };
   expect(updateRoleFile(layout(), 'dev', again, { inventory }).warnings).toEqual([]);
 });
+
+it('makes a new role, and never over another role or an agent', () => {
+  write('agents/lead.yaml', 'runtime: codex\n');
+  write('roles/own.yml', 'runtimes: [codex]\nprompt: { text: x }\n');
+  const patch = {
+    description: 'Draws screens',
+    runtimes: ['codex'],
+    access: { github: 'read' },
+    prompt: 'You draw.\nTwo lines.\n',
+  };
+  const make = (id: string, p: object = patch, apply = false, base?: string) =>
+    updateRoleFile(layout(), id, p, { create: true, apply, base });
+  for (const [id, why] of [
+    ['dev', 'a role dev already'],
+    ['own', 'a role own already'],
+    ['lead', 'an agent is named lead'],
+    ['builder', 'an agent is named builder'],
+    ['../x', 'lowercase'],
+    ['Up', 'lowercase'],
+    ['__proto__', 'lowercase'],
+  ] as const)
+    expect(() => make(id, patch, true, make('ok').base), id).toThrow(why);
+  // Not a whole role yet.
+  for (const part of [{ runtimes: ['codex'] }, { prompt: 'x' }]) {
+    expect(make('designer', part).errors, JSON.stringify(part)).toHaveLength(1);
+    const { base } = make('designer', part);
+    expect(() => make('designer', part, true, base)).toThrow('cannot save');
+  }
+  const { base, errors } = make('designer');
+  expect(errors).toEqual([]);
+  expect(readdirSync(path('roles'))).toEqual(['own.yml']);
+  expect(() => make('designer', patch, true)).toThrow('review again');
+  expect(make('designer', patch, true, base).applied).toBe(true);
+  expect(loadRole('designer', layout())).toMatchObject(patch);
+  expect(statSync(path('roles/designer.yaml')).mode & 0o777).toBe(0o600);
+  expect(() => make('designer', patch, true, base)).toThrow('a role designer already');
+  // From here on it is changed like any other.
+  save('designer', { access: {} });
+  expect(roleSettings(layout(), 'designer').current.access).toEqual({});
+});

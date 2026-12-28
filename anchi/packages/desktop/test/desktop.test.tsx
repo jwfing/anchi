@@ -63,7 +63,7 @@ import {
   setOnboarded,
   stageFor,
 } from '../src/renderer/views/Welcome.tsx';
-import { RoleChoices } from '../src/renderer/views/Roles.tsx';
+import { newRolePatch, RoleChoices } from '../src/renderer/views/Roles.tsx';
 import { vaultLocked } from '../src/renderer/vault.tsx';
 
 const ev = (seq: number, event: StoredEvent['event']): StoredEvent => ({ seq, ts: seq, event });
@@ -1495,6 +1495,39 @@ describe('roles', () => {
       { roleId: 'dev', patch: { rules: [] } },
     ])
       expect(() => checkCall('roles.update', params), JSON.stringify(params)).toThrow();
+  });
+
+  it('makes a new role, asking first when it has access', async () => {
+    const sent: object[] = [];
+    const asked: { message: string; detail: string }[] = [];
+    const make = (patch: object, apply = true) =>
+      guardedCall(
+        'roles.create',
+        { roleId: 'designer', patch, apply },
+        async (method, params) => sent.push([method, params]),
+        async (q) => {
+          asked.push(q);
+          return false;
+        },
+      );
+    await expect(make({ prompt: 'x', access: { github: 'write' } })).rejects.toThrow('cancelled');
+    expect(sent).toEqual([]);
+    expect(asked[0]!.message).toContain('designer');
+    expect(asked[0]!.detail).toContain('• github: write');
+    await make({ prompt: 'x', access: { github: 'write' } }, false);
+    await make({ prompt: 'x' });
+    expect(asked).toHaveLength(1);
+    expect(sent).toHaveLength(2);
+    expect(() => checkCall('roles.create', { roleId: '../x', patch: {} })).toThrow();
+    // Only what says something is written into the file.
+    const empty = { description: ' ', runtimes: ['codex' as const], models: {}, access: {} };
+    expect(newRolePatch({ ...empty, prompt: ' ' })).toEqual({ runtimes: ['codex'] });
+    const full = { ...empty, access: { aws: 'read' as const }, prompt: 'x' };
+    expect(newRolePatch(full)).toEqual({
+      runtimes: ['codex'],
+      access: { aws: 'read' },
+      prompt: 'x',
+    });
   });
 
   it('asks before an agent becomes the conductor of a role, with what that role may do', async () => {

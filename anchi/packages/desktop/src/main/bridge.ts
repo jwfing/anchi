@@ -47,6 +47,7 @@ export const DESKTOP_METHODS: ReadonlySet<MethodName> = new Set<MethodName>([
   'roles.list',
   'roles.get',
   'roles.update',
+  'roles.create',
   'team.nodes',
   'team.preview',
   'agents.update',
@@ -176,11 +177,8 @@ const PARAMS: Partial<Record<MethodName, (params: object) => void>> = {
     idSchema.parse((p as { roleId?: unknown }).roleId);
   },
   // The dialog compares the patch: only one that parses gets that far.
-  'roles.update': (p) => {
-    const { roleId, patch } = p as { roleId?: unknown; patch?: unknown };
-    idSchema.parse(roleId);
-    rolePatchSchema.parse(patch);
-  },
+  'roles.update': roleParams,
+  'roles.create': roleParams,
   'tasks.delete': (p) => {
     const id = (p as { taskId?: unknown }).taskId;
     if (typeof id !== 'string' || !id || id.length > 80) throw new Error('choose a task');
@@ -202,6 +200,12 @@ const PARAMS: Partial<Record<MethodName, (params: object) => void>> = {
     }
   },
 };
+
+function roleParams(p: object): void {
+  const { roleId, patch } = p as { roleId?: unknown; patch?: unknown };
+  idSchema.parse(roleId);
+  rolePatchSchema.parse(patch);
+}
 
 function deletionParams(params: object, apply: boolean): void {
   const p = params as { agentId?: unknown; confirm?: unknown };
@@ -391,6 +395,16 @@ export async function confirmation(
       message: `Give task agents of the role ${p.roleId} more access?`,
       detail: `Every conductor that uses this role can then give its task agents:\n\n${added.map((a) => `• ${sanitizeLine(a).slice(0, 80)}`).join('\n')}`,
       button: 'Give access',
+    };
+  }
+  if (call.method === 'roles.create') {
+    const p = call.params as { roleId: string; patch: RolePatch; apply?: unknown };
+    const access = addedAccess({}, (p.patch.access ?? {}) as StepAccess);
+    if (p.apply !== true || !access.length) return undefined;
+    return {
+      message: `Make the role ${p.roleId}?`,
+      detail: `Agents you give this role to can then make task agents with up to:\n\n${access.map((a) => `• ${sanitizeLine(a).slice(0, 80)}`).join('\n')}`,
+      button: 'Make the role',
     };
   }
   if (call.method === 'services.setMode') {

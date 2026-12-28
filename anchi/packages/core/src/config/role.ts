@@ -199,7 +199,8 @@ export function listRoleIds(layout: HomeLayout = homeLayout()): string[] {
 export function loadRole(id: string, layout: HomeLayout = homeLayout(), text?: string): Role {
   const file = idSchema.safeParse(id).success ? findYaml(layout.rolesDir, id) : undefined;
   const shipped = Object.hasOwn(BUILTIN_ROLES, id) ? BUILTIN_ROLES[id] : undefined;
-  if (!file && !shipped) throw new ConfigError(`role "${id}" not found in ${layout.rolesDir}`);
+  if (!file && !shipped && text === undefined)
+    throw new ConfigError(`role "${id}" not found in ${layout.rolesDir}`);
   let own: unknown = {};
   if (file || text !== undefined) {
     try {

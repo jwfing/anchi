@@ -38,12 +38,14 @@ agent and its task tree, cancels active tasks, cleans delegation references and 
 home, sessions, skills and policy; audit logs remain. Partial cleanup is reported.
 
 The desktop settings editor and Agent builder require native confirmation before adding
-delegation recipients or roles, and the Roles page before a role gets more access; for roles the
-dialog lists the access they give. Instructions of a role are written only inside `~/.anchi/roles`. The dialog identifies the source agent, recipients and machine, and
-the pending write stays pinned to that connection. The daemon rejects unknown recipients,
-self-delegation, duplicate entries and stale reviewed files. Emptying an allowlist overrides
-inherited grants. A delegation grant does not change the recipient's connector approvals or
-approve a pending write; the coordinator and execution node still enforce their allowlists.
+delegation recipients or roles, and the Roles page before a role gets more access or a new
+role has any; for roles the dialog lists the access they give. Instructions of a role are
+written only inside `~/.anchi/roles`. The dialog identifies the source agent, recipients and
+machine, and the pending write stays pinned to that connection. The daemon rejects unknown
+recipients, self-delegation, duplicate entries and stale reviewed files. Emptying an
+allowlist overrides inherited grants. A delegation grant does not change the recipient's
+connector approvals or approve a pending write; the coordinator and execution node still
+enforce their allowlists.
 
 ## Cross-server teams
 

@@ -3,6 +3,8 @@ import { dirname, join, sep } from 'node:path';
 import {
   ConfigError,
   type HomeLayout,
+  idSchema,
+  listAgentIds,
   listRoleIds,
   loadRole,
   patchRoleYaml,
@@ -23,7 +25,10 @@ const read = (file: string | undefined) =>
  * The file a role's prompt comes from, if any, and whether it may be written here: only one that
  * really is in the roles folder, so a role file cannot make Anchi overwrite another file.
  */
-function promptSource(layout: HomeLayout, role: Role): { file: string; editable: boolean } | null {
+function promptSource(
+  layout: HomeLayout,
+  role: Pick<Role, 'file' | 'promptFile'>,
+): { file: string; editable: boolean } | null {
   if (role.promptFile === undefined) return null;
   const file = resolvePath(role.promptFile, role.file ? dirname(role.file) : layout.rolesDir);
   try {
@@ -39,6 +44,18 @@ const baseOf = (yaml: string, prompt: string) => digest(`${yaml}\0${prompt}`);
 function known(layout: HomeLayout, id: string): void {
   if (!listRoleIds(layout).includes(id)) throw new Error(`there is no role ${id}`);
 }
+
+/** Refuses an id that is taken: a role's file must never hide or replace another one. */
+function free(layout: HomeLayout, id: string): void {
+  if (!idSchema.safeParse(id).success)
+    throw new Error('a role id has lowercase letters, digits and dashes, 40 at most');
+  if (listRoleIds(layout).includes(id)) throw new Error(`there is a role ${id} already`);
+  // An agent hides a role of the same name.
+  if (id === 'builder' || listAgentIds(layout).includes(id))
+    throw new Error(`an agent is named ${id}; choose another name`);
+}
+
+const NEW_ROLE = { access: {}, runtimes: [], file: undefined, promptFile: undefined };
 
 /** A role as the settings page shows it. Throws when its file cannot be used. */
 export function roleSettings(layout: HomeLayout, id: string): RoleSettings {
@@ -66,19 +83,22 @@ export function roleSettings(layout: HomeLayout, id: string): RoleSettings {
 /**
  * The change a patch makes to a role's file, or to the file its prompt comes from, checked as the
  * whole role. A shipped role gets a file with only what differs. With `apply` it is written, if
- * nothing changed since the reviewed diff was made (`base`).
+ * nothing changed since the reviewed diff was made (`base`). With `create` the role is a new one.
  */
 export function updateRoleFile(
   layout: HomeLayout,
   id: string,
   raw: unknown,
-  opts: { apply?: boolean; base?: string; inventory?: ReferenceInventory },
+  opts: { apply?: boolean; base?: string; inventory?: ReferenceInventory; create?: boolean },
 ): RoleUpdate {
-  known(layout, id);
+  if (opts.create) free(layout, id);
+  else known(layout, id);
   const parsed = rolePatchSchema.safeParse(raw);
   if (!parsed.success) throw new Error(`invalid role settings: ${z.prettifyError(parsed.error)}`);
   const patch: RolePatch = parsed.data;
-  const role = loadRole(id, layout);
+  const role: Pick<Role, 'access' | 'runtimes' | 'file' | 'promptFile'> = opts.create
+    ? NEW_ROLE
+    : loadRole(id, layout);
   const source = promptSource(layout, role);
   const text = read(role.file);
   const promptText = read(source?.file);

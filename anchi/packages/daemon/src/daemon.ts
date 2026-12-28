@@ -43,6 +43,7 @@ import {
   type MethodName,
   type QuotaInfo,
   type Methods,
+  type RoleUpdate,
   SETUP_ACTIONS,
   type SetupAction,
   type ServiceConnectorId,
@@ -1336,19 +1337,8 @@ export class Daemon {
     },
     'roles.list': () => this.hub.roles(),
     'roles.get': ({ roleId }) => roleSettings(this.opts.layout, str(roleId, 'role', 40)),
-    'roles.update': async ({ roleId, patch, apply, base }) => {
-      const id = str(roleId, 'role', 40);
-      const result = updateRoleFile(this.opts.layout, id, patch, {
-        apply: apply === true,
-        base: typeof base === 'string' ? base : undefined,
-        inventory: await this.inventory(),
-      });
-      if (result.applied) {
-        this.log(`role ${id} changed from the app`);
-        this.hub.reload();
-      }
-      return result;
-    },
+    'roles.update': (params) => this.saveRole(params, false),
+    'roles.create': (params) => this.saveRole(params, true),
     'workflows.list': () => this.workflows.list(),
     'workflows.start': ({ workflow, input }) => {
       this.noCells();
@@ -1848,6 +1838,24 @@ export class Daemon {
     return aws.login
       ? `Run \`${aws.login}\` on the computer the daemon runs on.`
       : `Renew the credentials of AWS profile ${aws.profile} on the computer the daemon runs on.`;
+  }
+
+  private async saveRole(
+    { roleId, patch, apply, base }: Methods['roles.update'][0],
+    create: boolean,
+  ): Promise<RoleUpdate> {
+    const id = str(roleId, 'role', 40);
+    const result = updateRoleFile(this.opts.layout, id, patch, {
+      apply: apply === true,
+      base: typeof base === 'string' ? base : undefined,
+      inventory: await this.inventory(),
+      create,
+    });
+    if (result.applied) {
+      this.log(`role ${id} ${create ? 'made' : 'changed'} from the app`);
+      this.hub.reload();
+    }
+    return result;
   }
 
   /** The profile whose credentials the daemon cannot renew until the user logs in again. */
