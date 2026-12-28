@@ -51,6 +51,12 @@ export interface SandboxSettings {
   agents: Record<string, BackendName>;
 }
 
+/** Where a sandbox runs, as conductors name it: on this computer, or on a remote machine. */
+export const PLACES = ['local', 'remote'] as const;
+export type SandboxPlace = (typeof PLACES)[number];
+const placeOf = (backend: BackendName): SandboxPlace =>
+  backend === 'instabox' ? 'remote' : 'local';
+
 /** Undefined when the user has not turned sandboxes on; a setting it cannot read throws. */
 export function sandboxSettings(value: unknown): SandboxSettings | undefined {
   if (value === undefined || value === null || value === false) return undefined;
@@ -165,6 +171,8 @@ export interface SandboxCellsOptions {
   exists?: (task: string) => boolean;
   /** What `kept` answers may have changed. */
   changed?: () => void;
+  /** The place chosen for a task when it was made; by default its agent's in the settings. */
+  place?: (task: string) => SandboxPlace | undefined;
   /** Whether a task's home is saved when its sandbox ends (default: it is). */
   keeps?: (task: string) => boolean;
   saveTimeoutMs?: number;
@@ -194,9 +202,31 @@ export class SandboxCells {
     };
   }
 
-  backendOf(agent: string): BackendName {
+  private configured(agent: string): BackendName {
     const { settings } = this.opts;
     return (Object.hasOwn(settings.agents, agent) && settings.agents[agent]) || settings.default;
+  }
+
+  /** The place chosen for the task, unless the user has turned it off since. */
+  backendOf(task: string, agent: string): BackendName {
+    const place = this.opts.place?.(task);
+    return this.enabled().find((b) => placeOf(b) === place) ?? this.configured(agent);
+  }
+
+  /** The backends the settings name: no other is ever used, as a remote one costs money. */
+  private enabled(): BackendName[] {
+    const { settings } = this.opts;
+    const named = new Set([settings.default, ...Object.values(settings.agents)]);
+    return BACKENDS.filter((b) => named.has(b));
+  }
+
+  places(): SandboxPlace[] {
+    return this.enabled().map(placeOf);
+  }
+
+  /** Where an agent's or role's tasks run when nobody chose. */
+  defaultPlace(agent: string): SandboxPlace {
+    return placeOf(this.configured(agent));
   }
 
   // ── cells ────────────────────────────────────────────────
@@ -257,7 +287,7 @@ export class SandboxCells {
       if (previous.running) void previous.running.stop().catch(() => {});
       await previous.closed;
     }
-    const name = this.backendOf(agent);
+    const name = this.backendOf(task, agent);
     const backend = this.backends[name];
     const id = `${task.slice(0, 31).replace(/-+$/, '')}-${randomBytes(4).toString('hex')}`;
     let gone!: () => void;
@@ -411,8 +441,10 @@ export class SandboxCells {
       .map(([id, { backend }]) => `${backend}: anchi-task-${id}`);
   }
 
-  remote(agent: string): boolean {
-    return this.backendOf(agent) === 'instabox';
+  remote(task: string, agent: string): boolean {
+    // One that is still there says it itself, whatever the settings say now.
+    const box = Object.values(this.records()).find((r) => r.task === task);
+    return placeOf(box?.backend ?? this.backendOf(task, agent)) === 'remote';
   }
 
   /** Tasks whose sandbox is still there although it should be gone. */

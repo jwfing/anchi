@@ -711,6 +711,36 @@ it('reads the sandboxes setting, and refuses one it does not know', () => {
     expect(() => sandboxSettings(bad)).toThrow('sandboxes must be');
 });
 
+it('runs a task in the place chosen for it, if the settings name that place', () => {
+  const root = mkdtempSync(join(tmpdir(), 'places-'));
+  const cells = (setting: unknown) =>
+    new SandboxCells({
+      paths: { root, state: root } as never,
+      settings: sandboxSettings(setting)!,
+      registrar: {} as never,
+      place: (task) => (task === 'near' ? 'local' : task === 'far' ? 'remote' : undefined),
+    });
+  const both = cells({ default: 'sbx', agents: { dev: 'instabox' } });
+  expect(both.places()).toEqual(['local', 'remote']);
+  expect([both.defaultPlace('dev'), both.defaultPlace('lead')]).toEqual(['remote', 'local']);
+  expect(['near', 'far', 'any'].map((t) => both.backendOf(t, 'dev'))).toEqual([
+    'sbx',
+    'instabox',
+    'instabox',
+  ]);
+  expect([both.remote('near', 'dev'), both.remote('far', 'lead')]).toEqual([false, true]);
+  // Never a machine that costs money when the user has not turned it on.
+  const local = cells('sbx');
+  expect(local.places()).toEqual(['local']);
+  expect(local.backendOf('far', 'dev')).toBe('sbx');
+  // One that exists is where it is.
+  writeFileSync(
+    join(root, 'sandboxes.json'),
+    JSON.stringify({ 'far-1': { task: 'far', backend: 'instabox', unsaved: false } }),
+  );
+  expect(local.remote('far', 'dev')).toBe(true);
+});
+
 it('pins every tool, and keeps no archive with another checksum', async () => {
   for (const runtime of ['claude-code', 'codex'] as const)
     for (const arch of ['ARM64', 'X64'] as const)

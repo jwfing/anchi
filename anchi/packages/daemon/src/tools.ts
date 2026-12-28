@@ -11,6 +11,7 @@ import {
 } from '@anchi/core';
 import type { AgentSummary, TaskRow } from '@anchi/protocol';
 import { z } from 'zod';
+import { PLACES } from './sandbox-cells.ts';
 import type { TaskStep } from './workflows.ts';
 
 /** What a tool call knows about its caller; established by the daemon, never by the cell. */
@@ -51,6 +52,13 @@ const spawnArgs = {
     .describe(
       'Save its files and conversation when its sandbox ends. Only for work that exists nowhere ' +
         'else and goes on later; not needed for what is pushed or handed in.',
+    ),
+  place: z
+    .enum(PLACES)
+    .optional()
+    .describe(
+      'Where its sandbox runs: `local` on the computer of the user, `remote` on a machine of its ' +
+        "own. By default the role's `place`; only one of its `places`.",
     ),
   result: resultSpecSchema
     .optional()
@@ -299,8 +307,8 @@ export const ROLE_TOOLS: AnchiTool[] = [
   tool({
     name: 'anchi_list_roles',
     description:
-      'The roles you may make task agents from: what each is for, its runtimes and the most ' +
-      'access it may have.',
+      'The roles you may make task agents from: what each is for, its runtimes, the most access ' +
+      'it may have, and where it runs by default (`place`) or can run (`places`).',
     args: z.strictObject({}),
     available: conducts,
     run: async ({ agent }, _args, host) => ({ roles: host.roles(agent) }),
