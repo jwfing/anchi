@@ -19,7 +19,12 @@ let execs: string[][];
 let firstLine: string;
 /** As task sandboxes report it; undefined: every home is kept. */
 let files: ReturnType<NonNullable<HubOptions['files']>>;
-const sandboxes = { remote: () => false, kept: (): string[] => [] };
+const sandboxes = {
+  remote: () => false,
+  kept: (): string[] => [],
+  places: (): ('local' | 'remote')[] => ['local'],
+  defaultPlace: () => 'local' as const,
+};
 
 class Transport implements GuestTransport {
   spawn(args: string[]) {
@@ -230,16 +235,49 @@ it('starts a task again from its record when its files went with the sandbox', a
   expect((await say('last', id)).said).toMatch(/resume=thread-1: last/);
 });
 
-it('says which agents work remotely and whose sandbox is still there', async () => {
+it('runs one role where the conductor says, and only where the user allows', async () => {
+  const spawn = (args: object) => turn('anchi_spawn', { role: 'dev', task: 'x', ...args });
+  // Without task sandboxes there is one place, and no choice.
+  expect((await spawn({ place: 'remote' })).error).toMatch(/one place only/);
+  expect(hub.placeOf((await spawn({})).result.task)).toBeUndefined();
+  files = { ...sandboxes, saved: () => false, discards: () => true };
+  expect((await spawn({ place: 'remote' })).error).toMatch(/only local here/);
+  expect((await spawn({ place: 'moon' })).error).toMatch(/invalid arguments/);
+  files = { ...files, places: () => ['local', 'remote'], defaultPlace: () => 'remote' };
+  expect((await turn('anchi_list_roles', {})).result.roles[0]).toMatchObject({
+    place: 'remote',
+    places: ['local', 'remote'],
+  });
+  const far = await spawn({});
+  expect(hub.placeOf(far.result.task)).toBe('remote');
+  const near = (await spawn({ place: 'local' })).result.task;
+  expect(hub.placeOf(near)).toBe('local');
+  const notes = store.events(far.id).map((e) => e.event);
+  expect(notes).toContainEqual({
+    type: 'notice',
+    text: expect.stringMatching(/from the role dev, on \S+, on a remote machine$/),
+  });
+  // A task stays where it was made, whatever the default is later.
+  files = { ...files, defaultPlace: () => 'local' };
+  await turn('anchi_send_to_task', { task: far.result.task, text: 'more' }, far.id);
+  expect(hub.placeOf(far.result.task)).toBe('remote');
+});
+
+it('says which tasks are remote and whose sandbox is still there', async () => {
   const { result } = await turn('anchi_spawn', { role: 'dev', task: 'x' });
   files = {
+    ...sandboxes,
     saved: () => false,
     discards: () => true,
-    remote: (agent) => agent === 'dev',
+    remote: (task) => task === result.task,
     kept: () => [result.task, 't-gone'],
   };
   const of = (id: string) => hub.summaries().find((a) => a.id === id);
-  expect(of('dev')).toMatchObject({ role: true, remote: true, kept: [result.task] });
-  expect(of('lead')).not.toHaveProperty('remote');
+  expect(of('dev')).toMatchObject({
+    role: true,
+    remoteTasks: [result.task],
+    kept: [result.task],
+  });
+  expect(of('lead')).not.toHaveProperty('remoteTasks');
   expect(of('lead')).not.toHaveProperty('kept');
 });

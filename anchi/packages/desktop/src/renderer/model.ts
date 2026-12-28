@@ -116,8 +116,10 @@ export function agentTasks(model: Model, agentId: string): TaskRow[] {
     .sort((a, b) => a.createdAt - b.createdAt);
 }
 
-const keptText = (agent: AgentSummary) =>
-  agent.remote ? 'Still billed: sandbox not removed' : 'Sandbox not removed';
+const isRemote = (agent: AgentSummary, task: string) => !!agent.remoteTasks?.includes(task);
+
+const keptText = (remote: boolean) =>
+  remote ? 'Still billed: sandbox not removed' : 'Sandbox not removed';
 
 /** What the sidebar says an agent is doing. */
 export function agentActivity(
@@ -128,7 +130,7 @@ export function agentActivity(
   if (agent.kept?.length)
     return {
       tone: 'error',
-      text: keptText(agent),
+      text: keptText(agent.kept.some((id) => isRemote(agent, id))),
     };
   const waiting = model.approvals.filter((a) => a.agent === agent.id).length;
   if (waiting) return { tone: 'approval', text: `Waiting for your approval (${waiting})` };
@@ -155,13 +157,14 @@ export interface TaskLine {
 export function taskLines(model: Model, remote: boolean): TaskLine[] {
   const rank = { error: 0, approval: 1, working: 2, queued: 2 };
   return model.agents
-    .filter((a) => a.role && !a.peer && !!a.remote === remote)
+    .filter((a) => a.role && !a.peer)
     .flatMap((agent) =>
       agentTasks(model, agent.id).flatMap((task): TaskLine[] => {
+        if (isRemote(agent, task.id) !== remote) return [];
         const root = model.tasks[task.rootId];
         const job = task.parentId && root ? `@${root.agentId}: ${root.title}` : task.title;
         const line = (tone: TaskLine['tone'], text: string) => [{ agent, task, tone, text }];
-        if (agent.kept?.includes(task.id)) return line('error', `${keptText(agent)} · ${job}`);
+        if (agent.kept?.includes(task.id)) return line('error', `${keptText(remote)} · ${job}`);
         if (model.approvals.some((a) => a.task === task.id))
           return line('approval', `Waiting for your approval · ${job}`);
         if (task.status === 'running') return line('working', job);

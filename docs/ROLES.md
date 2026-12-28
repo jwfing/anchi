@@ -49,10 +49,11 @@ An agent and a role cannot share an id: the agent hides the role, and `anchi rol
 
 ## What the conductor can and cannot do
 
-It gets the tools `anchi_list_roles`, `anchi_spawn`, `anchi_send_to_task`, `anchi_task_status` and `anchi_list_tasks`. `anchi_spawn` takes a role, the task, and optionally the repository, the pull request, a runtime, narrower access, whether to keep its files, and fields the task agent must hand in. An agent that conducts long jobs should have `keepFiles: true` itself: otherwise its conversation goes ten idle minutes after its last turn.
+It gets the tools `anchi_list_roles`, `anchi_spawn`, `anchi_send_to_task`, `anchi_task_status` and `anchi_list_tasks`. `anchi_spawn` takes a role, the task, and optionally the repository, the pull request, a runtime, narrower access, whether to keep its files, where it runs, and fields the task agent must hand in. An agent that conducts long jobs should have `keepFiles: true` itself: otherwise its conversation goes ten idle minutes after its last turn.
 
 - It gives a role's access or less. Anything more is refused by the daemon, and the proxy enforces the levels outside the sandbox. When you narrow a role's file, task agents that exist are held to it from their next turn.
 - `comment` holds for the one pull request it named.
+- Where a task agent runs is no part of its role: `place` is `local` or `remote`, by default what [`sandboxes`](HOST_PLACEMENT.md#agents-in-task-sandboxes) says for the role, and only what it names. The task stays there when it goes on later. Tell the conductor in its prompt when to choose which.
 - A task agent cannot make others or delegate, and high-risk operations such as merging wait for you.
 - It reaches only the task agents of its own task. A task makes at most ten, with sixty turns for all together.
 

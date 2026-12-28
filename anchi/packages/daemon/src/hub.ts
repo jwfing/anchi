@@ -31,6 +31,7 @@ import { instructions, WORKDIR } from './prompt.ts';
 import type { Store } from './store.ts';
 import type { TeamCoordinator } from './team-coordinator.ts';
 import type { TeamWorker } from './team.ts';
+import type { SandboxPlace } from './sandbox-cells.ts';
 import { handIn, type TaskStep } from './workflows.ts';
 
 /** An agent as a task runs it: a workflow's step replaces what its file grants. */
@@ -143,8 +144,11 @@ export interface HubOptions {
         saved(task: string): boolean;
         /** Its live sandbox goes with everything in it. */
         discards(task: string): boolean;
-        /** Whether the agent's sandboxes are on a remote machine. */
-        remote(agent: string): boolean;
+        /** Whether the task's sandbox is on a remote machine. */
+        remote(task: string, agent: string): boolean;
+        /** Where task agents can run. */
+        places(): SandboxPlace[];
+        defaultPlace(agent: string): SandboxPlace;
         /** Tasks whose sandbox is still there although it should be gone. */
         kept(): string[];
       }
@@ -387,10 +391,16 @@ export class Hub extends EventEmitter<HubEvents> {
       .sort((a, b) => a.id.localeCompare(b.id))
       .map((s) => {
         const status: AgentStatus = s.running.size ? 'working' : s.error ? 'error' : 'idle';
+        const live = [
+          ...s.running.keys(),
+          ...s.queue.map((j) => j.taskId),
+          ...(kept.get(s.id) ?? []),
+        ];
+        const remote = files ? [...new Set(live)].filter((id) => files.remote(id, s.id)) : [];
         return {
           id: s.id,
           ...(s.role ? { role: true } : {}),
-          ...(files?.remote(s.id) ? { remote: true } : {}),
+          ...(remote.length ? { remoteTasks: remote } : {}),
           ...(kept.has(s.id) ? { kept: kept.get(s.id)! } : {}),
           ...(s.agent?.execution ? { execution: s.agent.execution } : {}),
           name: s.agent?.name ?? s.id,
@@ -562,9 +572,13 @@ export class Hub extends EventEmitter<HubEvents> {
 
   /** The roles an agent may make task agents from, for the agent and for the user. */
   private rolesOf(agent: ResolvedAgent): Record<string, unknown>[] {
+    const files = this.opts.files?.();
     return this.roles()
       .filter((r) => agent.roles.includes(r.id))
-      .map(({ file: _file, ...r }) => r);
+      .map(({ file: _file, ...r }) => ({
+        ...r,
+        ...(files ? { place: files.defaultPlace(r.id), places: files.places() } : {}),
+      }));
   }
 
   roles(): RoleInfo[] {
@@ -630,11 +644,13 @@ export class Hub extends EventEmitter<HubEvents> {
       throw new Error(
         'commenting needs pull_request; without one, ask for the access {"github":"read"}',
       );
+    const place = this.placeFor(role.id, request.place);
     const step: TaskStep = {
       role: {
         runtime: this.runtimeFor(role, parent, pullRequest, request.runtime),
         repository,
         ...(request.keep_files ? { keepFiles: true } : {}),
+        ...(place ? { place } : {}),
       },
       access,
       commentOn: access.github === 'comment' ? pullRequest : null,
@@ -652,9 +668,32 @@ export class Hub extends EventEmitter<HubEvents> {
       parent,
       this.state(role.id),
       text + handIn(step.result),
-      (id) => `made ${id} from the role ${role.id}, on ${step.role!.runtime}`,
+      (id) =>
+        `made ${id} from the role ${role.id}, on ${step.role!.runtime}` +
+        (place ? `, ${place === 'remote' ? 'on a remote machine' : 'on this computer'}` : ''),
       step,
     );
+  }
+
+  /** Where a new task agent runs: written down, so that it stays there when the settings change. */
+  private placeFor(role: string, asked?: SandboxPlace): SandboxPlace | undefined {
+    const files = this.opts.files?.();
+    if (!files) {
+      if (asked) throw new Error('this daemon runs its tasks in one place only; leave out place');
+      return undefined;
+    }
+    const places = files.places();
+    if (asked && !places.includes(asked))
+      throw new Error(
+        `task agents run only ${places.join(' or ')} here; the user can turn on another place ` +
+          'with `sandboxes` in settings.yaml',
+      );
+    return asked ?? files.defaultPlace(role);
+  }
+
+  /** The place written down for a task. */
+  placeOf(taskId: string): SandboxPlace | undefined {
+    return this.opts.store.taskStep<TaskStep>(taskId)?.role?.place;
   }
 
   /** The runtime of a new task agent: allowed by its role, and another one where that asks so. */

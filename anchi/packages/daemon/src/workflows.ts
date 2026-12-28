@@ -17,6 +17,7 @@ import {
   type WorkflowVars,
 } from '@anchi/core';
 import type { TaskRow, WorkflowInfo, WorkflowRun } from '@anchi/protocol';
+import type { SandboxPlace } from './sandbox-cells.ts';
 import type { Store } from './store.ts';
 
 /** What a workflow's step gives its task, in place of what the agent's file grants. */
@@ -24,7 +25,12 @@ export interface TaskStep {
   /** The workflow run it belongs to; none for a task agent a conductor made. */
   run?: string;
   /** What the conductor chose beside the access. */
-  role?: { runtime: Runtime; repository: string | null; keepFiles?: boolean };
+  role?: {
+    runtime: Runtime;
+    repository: string | null;
+    keepFiles?: boolean;
+    place?: SandboxPlace;
+  };
   access: StepAccess;
   commentOn: string | null;
   result: WorkflowRunStep['result'];

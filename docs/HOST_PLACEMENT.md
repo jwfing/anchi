@@ -84,8 +84,10 @@ sandboxes: sbx # or instabox
 sandboxes:
   default: sbx
   agents:
-    reviewer: instabox # an exception, by agent id
+    reviewer: instabox # an exception, by agent or role id
 ```
+
+This is where tasks run when nobody chooses. A conductor may choose for each task agent it makes from a [role](ROLES.md): `place: local` (`sbx`) or `remote` (`instabox`). It can choose only what this setting names, so with `sandboxes: sbx` nothing runs, or is billed, elsewhere.
 
 - `sbx`: a microVM on this computer ([Docker Sandboxes](https://docs.docker.com/sandboxes/)), with a Docker Engine of its own. Sign in with `sbx login`, run `sbx settings set ssh.agentForwardingEnabled false` and `sbx daemon restart`; Anchi starts no sandbox while SSH agent forwarding is on.
 - `instabox`: a cloud VM per task, billed to your instabox account, on a plan that allows turning the idle pause off. Sign in with `instabox login`. The agent runs in a container on it, without Docker.

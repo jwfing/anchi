@@ -129,7 +129,12 @@ describe('all-machine desktop', () => {
   describe('task agents', () => {
     const lead = { ...agent, id: 'lead', name: 'lead' };
     const role = { ...agent, id: 'builder-role', name: 'builder-role', role: true };
-    const far = { ...role, id: 'far-role', name: 'far-role', remote: true };
+    const far = {
+      ...role,
+      id: 'far-role',
+      name: 'far-role',
+      remoteTasks: ['a', 'b', 'c', 'd'],
+    };
     const root = { ...task, id: 'root', rootId: 'root', agentId: 'lead', title: 'the job' };
     const child = (id: string, agentId: string, extra: Partial<TaskRow> = {}): TaskRow => ({
       ...task,
@@ -164,6 +169,16 @@ describe('all-machine desktop', () => {
       expect(out).toContain('Queued · @lead: the job');
       expect(out).not.toContain('task d');
       expect(out).not.toContain('@far-role on local');
+    });
+
+    it('of one role are listed where each of them runs', () => {
+      const out = list(
+        team([child('x', 'far-role'), child('b', 'far-role')], { agents: [lead, far] }),
+      );
+      expect(out).toContain('LOCAL TASKS · 1');
+      expect(out).toContain('REMOTE TASKS · 1');
+      expect(out.indexOf('task x')).toBeLessThan(out.indexOf('REMOTE TASKS'));
+      expect(out.indexOf('task b')).toBeGreaterThan(out.indexOf('REMOTE TASKS'));
     });
 
     it('leave the list when they are done, and are found again under Show all', () => {
