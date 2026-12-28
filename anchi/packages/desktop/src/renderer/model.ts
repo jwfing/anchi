@@ -116,12 +116,20 @@ export function agentTasks(model: Model, agentId: string): TaskRow[] {
     .sort((a, b) => a.createdAt - b.createdAt);
 }
 
+const keptText = (agent: AgentSummary) =>
+  agent.remote ? 'Still billed: sandbox not removed' : 'Sandbox not removed';
+
 /** What the sidebar says an agent is doing. */
 export function agentActivity(
   model: Model,
   agent: AgentSummary,
 ): { tone: 'working' | 'approval' | 'idle' | 'queued' | 'error'; text: string } {
   if (agent.error) return { tone: 'error', text: `Needs attention: ${agent.error}` };
+  if (agent.kept?.length)
+    return {
+      tone: 'error',
+      text: keptText(agent),
+    };
   const waiting = model.approvals.filter((a) => a.agent === agent.id).length;
   if (waiting) return { tone: 'approval', text: `Waiting for your approval (${waiting})` };
   if (agent.running) return { tone: 'working', text: `${agent.running} running` };
@@ -131,6 +139,37 @@ export function agentActivity(
   // The team list shows it as a quote, which already says it is the latest message.
   if (last) return { tone: 'idle', text: last.title };
   return { tone: 'idle', text: agent.description ?? 'No tasks yet' };
+}
+
+export interface TaskLine {
+  agent: AgentSummary;
+  task: TaskRow;
+  tone: 'working' | 'approval' | 'queued' | 'error';
+  text: string;
+}
+
+/**
+ * The task agents a conductor or a workflow has at work, those that need the user first. One
+ * whose sandbox could not be removed stays listed: a remote one costs money until it is gone.
+ */
+export function taskLines(model: Model, remote: boolean): TaskLine[] {
+  const rank = { error: 0, approval: 1, working: 2, queued: 2 };
+  return model.agents
+    .filter((a) => a.role && !a.peer && !!a.remote === remote)
+    .flatMap((agent) =>
+      agentTasks(model, agent.id).flatMap((task): TaskLine[] => {
+        const root = model.tasks[task.rootId];
+        const job = task.parentId && root ? `@${root.agentId}: ${root.title}` : task.title;
+        const line = (tone: TaskLine['tone'], text: string) => [{ agent, task, tone, text }];
+        if (agent.kept?.includes(task.id)) return line('error', `${keptText(agent)} · ${job}`);
+        if (model.approvals.some((a) => a.task === task.id))
+          return line('approval', `Waiting for your approval · ${job}`);
+        if (task.status === 'running') return line('working', job);
+        if (task.status === 'queued') return line('queued', `Queued · ${job}`);
+        return [];
+      }),
+    )
+    .sort((a, b) => rank[a.tone] - rank[b.tone] || a.task.createdAt - b.task.createdAt);
 }
 
 /** Whether an agent has work under way: a turn running or queued, or a write that waits for you. */

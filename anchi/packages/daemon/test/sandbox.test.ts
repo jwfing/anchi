@@ -435,6 +435,7 @@ describe('cells in sandboxes', () => {
     await expect.poll(() => calls.filter((c) => c === 'destroy')).toHaveLength(2);
     await expect.poll(async () => (await guest.listCells()).length).toBe(0);
     expect(notices).toEqual([expect.stringMatching(/^dev: .*could not be removed/)]);
+    expect(cells.kept()).toEqual(['dev']);
     backend.failDestroy = false;
     const other = new CellSession('other', start({ task: 'other' }));
     await other.ready;
@@ -442,6 +443,7 @@ describe('cells in sandboxes', () => {
     await expect
       .poll(() => readFileSync(join(dir, 'host/sandboxes.json'), 'utf8'))
       .not.toContain('"dev"');
+    expect(cells.kept()).toEqual([]);
     // One in use is left alone.
     expect((await guest.listCells()).map((c) => c.task)).toEqual(['other']);
     other.close();

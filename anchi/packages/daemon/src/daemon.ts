@@ -617,6 +617,9 @@ export class Daemon {
         log: this.log,
         exists: (task) => this.store.getTask(task) !== undefined,
         keeps: (task) => this.hub.keepsFiles(task),
+        changed: () => {
+          if (!this.stopping) this.hub.emitAgents();
+        },
         notice: (task, text) => {
           if (!this.stopping) this.hub.notice(task, text);
         },

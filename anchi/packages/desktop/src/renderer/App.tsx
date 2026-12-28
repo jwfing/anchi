@@ -18,6 +18,8 @@ import {
   type Action,
   agentActive,
   agentActivity,
+  taskLines,
+  type TaskLine,
   EMPTY_MODEL,
   type Model,
   type Fleet,
@@ -40,7 +42,7 @@ import { onVaultUnlocked, roomDown, vaultLocked } from './vault.tsx';
 export const BUILDER = 'builder';
 
 export type View =
-  | { kind: 'agent'; agentId: string }
+  | { kind: 'agent'; agentId: string; taskId?: string }
   | { kind: 'builder' }
   | { kind: 'inbox' }
   | { kind: 'usage' }
@@ -130,9 +132,9 @@ export function App() {
   const server = connections.find((s) => s.name === selected) ?? connections[0] ?? LOCAL;
   const [update, postpone] = useDesktopUpdate();
   const waiting = attentionCount(attention(fleet, connections, update));
-  const openAgent = (name: string, agentId: string) => {
+  const openAgent = (name: string, agentId: string, taskId?: string) => {
     selectServer(name);
-    setView({ kind: 'agent', agentId });
+    setView({ kind: 'agent', agentId, taskId });
   };
   return (
     // The local machine's connection state, for checks of a packaged app: it is there in every
@@ -285,7 +287,7 @@ export function Sidebar({
   /** Held writes and notices, from every machine. */
   waiting: number;
   setView(view: View): void;
-  onSelect(server: string, agentId: string): void;
+  onSelect(server: string, agentId: string, taskId?: string): void;
   onBuilder(server: string): void;
 }) {
   return (
@@ -417,7 +419,7 @@ export function TeamList({
   connections: ServerState[];
   selected: string;
   view: View;
-  onSelect(server: string, agentId: string): void;
+  onSelect(server: string, agentId: string, taskId?: string): void;
   onBuilder(server: string): void;
   /** Starts with the agents at rest listed too. */
   showAll?: boolean;
@@ -463,37 +465,47 @@ export function TeamList({
       });
     }
   }
-  // Agents come and go with their tasks: those at rest are one click away, not in the way.
+  // A machine's own agents are always there. Roles are listed by the tasks they have under way;
+  // roles at rest and agents that cannot be reached are one click away.
   const [all, setAll] = useState(showAll);
   const isOpen = (via: string, agent: AgentSummary) =>
     selected === via && view.kind === 'agent' && view.agentId === agent.id;
-  const count = (list: typeof groups) => list.reduce((n, g) => n + g.agents.length, 0);
-  const known = count(groups);
+  const known = groups.reduce((n, g) => n + g.agents.length, 0);
   const shown = groups
-    .map((g) => ({
-      ...g,
-      agents: g.agents.filter(
-        (a) =>
-          all || isOpen(g.via, a) || (g.server.status === 'connected' && agentActive(g.model, a)),
-      ),
-    }))
+    .map((g) => {
+      const online = g.server.status === 'connected';
+      const tasks = (remote: boolean) => (online && !g.through ? taskLines(g.model, remote) : []);
+      const local = tasks(false);
+      const remote = tasks(true);
+      const listed = new Set([...local, ...remote].map((line) => line.agent.id));
+      const agents = g.agents.filter((a) => {
+        if (all) return true;
+        if (a.role) return isOpen(g.via, a) && !listed.has(a.id);
+        return isOpen(g.via, a) || (online && (!a.peer || agentActive(g.model, a)));
+      });
+      return { ...g, agents, local, remote, listed };
+    })
     .filter((g) => all || !g.through || g.agents.length);
-  const total = count(shown);
+  const total = shown.reduce((n, g) => n + g.agents.length, 0);
+  const listed = shown.reduce(
+    (n, g) => n + new Set([...g.agents.map((a) => a.id), ...g.listed]).size,
+    0,
+  );
   // With one machine and no discovered peers there is nothing to tell apart: no host heading.
   const flat = shown.length === 1;
   return (
     <>
       <div className="section-label row gap-s">
         <span className="grow">
-          {all ? 'ALL AGENTS' : 'ACTIVE AGENTS'} · {total}
+          {all ? 'ALL AGENTS' : 'AGENTS'} · {total}
         </span>
-        {(all || known > total) && (
+        {(all || known > listed) && (
           <button type="button" className="link small" onClick={() => setAll(!all)}>
-            {all ? 'Active only' : `Show all (${known})`}
+            {all ? 'Show less' : `Show all (${known})`}
           </button>
         )}
       </div>
-      {shown.map(({ server, via, through, model, agents }) => {
+      {shown.map(({ server, via, through, model, agents, local, remote }) => {
         const proposals = server.name.startsWith('peer:') ? 0 : Object.keys(model.proposals).length;
         const rows = (
           <>
@@ -539,7 +551,7 @@ export function TeamList({
                 </button>
               );
             })}
-            {!agents.length && (
+            {!agents.length && !local.length && !remote.length && (
               <p className="small muted pad">
                 {server.status === 'connected'
                   ? all || !known
@@ -548,6 +560,29 @@ export function TeamList({
                   : 'Agents appear when this machine connects.'}
               </p>
             )}
+            {[
+              { title: 'LOCAL TASKS', lines: local },
+              { title: 'REMOTE TASKS', lines: remote },
+            ].map(
+              ({ title, lines }) =>
+                lines.length > 0 && (
+                  <div key={title} role="group" aria-label={`${title} on ${server.label}`}>
+                    <div className="section-label">
+                      {title} · {lines.length}
+                    </div>
+                    {lines.map((line) => (
+                      <TaskButton
+                        key={line.task.id}
+                        line={line}
+                        open={
+                          selected === via && view.kind === 'agent' && view.taskId === line.task.id
+                        }
+                        onOpen={() => onSelect(via, line.agent.id, line.task.id)}
+                      />
+                    ))}
+                  </div>
+                ),
+            )}
           </>
         );
         return flat ? (
@@ -555,12 +590,41 @@ export function TeamList({
             {rows}
           </div>
         ) : (
-          <TeamGroup key={server.name} server={server} through={through} count={agents.length}>
+          <TeamGroup
+            key={server.name}
+            server={server}
+            through={through}
+            count={agents.length + local.length + remote.length}
+          >
             {rows}
           </TeamGroup>
         );
       })}
     </>
+  );
+}
+
+function TaskButton({ line, open, onOpen }: { line: TaskLine; open: boolean; onOpen(): void }) {
+  const text = sanitizeLine(line.text);
+  return (
+    <button
+      type="button"
+      className={`agent-row ${open ? 'selected' : ''}`}
+      aria-current={open}
+      aria-label={`@${line.agent.id}, task ${line.task.id}`}
+      onClick={onOpen}
+    >
+      <span className={`avatar-wrap ${line.tone === 'working' ? 'avatar-working' : ''}`}>
+        <Avatar id={line.agent.id} />
+        {line.tone !== 'working' && <span className={`presence presence-${line.tone}`} />}
+      </span>
+      <span className="col grow min0">
+        <span className="strong ellipsis">{agentLabel(line.agent)}</span>
+        <span className={`small agent-preview ellipsis tone-${line.tone}`} title={text}>
+          {text}
+        </span>
+      </span>
+    </button>
   );
 }
 
@@ -760,7 +824,13 @@ function ScopedView({
             <StartingView />
           ) : (
             <>
-              {view.kind === 'agent' && <AgentView key={view.agentId} agentId={view.agentId} />}
+              {view.kind === 'agent' && (
+                <AgentView
+                  key={`${view.agentId}:${view.taskId ?? ''}`}
+                  agentId={view.agentId}
+                  taskId={view.taskId}
+                />
+              )}
               {view.kind === 'builder' && <BuilderView />}
               {view.kind === 'usage' && <UsageView />}
             </>

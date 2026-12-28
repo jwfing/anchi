@@ -76,13 +76,13 @@ export function reachChips(agent: AgentSummary): { text: string; tone: 'off' | '
 const started = (task: TaskRow) =>
   task.trigger === 'user' ? 'started by you' : `started by ${sanitizeLine(task.trigger)}`;
 
-export function AgentView({ agentId }: { agentId: string }) {
+export function AgentView({ agentId, taskId }: { agentId: string; taskId?: string }) {
   const { model, act, server, call } = useApp();
   const agent = model.agents.find((a) => a.id === agentId);
   const tasks = agentTasks(model, agentId);
   const [tab, setTab] = useState<Tab>('chat');
   const [history, setHistory] = useState(false);
-  const [chosen, setChosen] = useState<string>();
+  const [chosen, setChosen] = useState(taskId);
   const [fresh, setFresh] = useState(false);
   const [record, setRecord] = useState(false);
 

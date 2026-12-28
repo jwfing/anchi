@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { homeLayout } from '@anchi/core';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { Guest, type ExecResult, type GuestTransport } from '../src/guest.ts';
-import { Hub } from '../src/hub.ts';
+import { Hub, type HubOptions } from '../src/hub.ts';
 import { Store } from '../src/store.ts';
 import type { TaskStep } from '../src/workflows.ts';
 
@@ -18,7 +18,8 @@ let execs: string[][];
 /** The fake runner reads only the first line of its input. */
 let firstLine: string;
 /** As task sandboxes report it; undefined: every home is kept. */
-let files: { saved: () => boolean; discards: () => boolean } | undefined;
+let files: ReturnType<NonNullable<HubOptions['files']>>;
+const sandboxes = { remote: () => false, kept: (): string[] => [] };
 
 class Transport implements GuestTransport {
   spawn(args: string[]) {
@@ -203,7 +204,7 @@ it('keeps files only where an agent, a role or a conductor asks for it', async (
 
 it('starts a task again from its record when its files went with the sandbox', async () => {
   firstLine = '';
-  files = { saved: () => false, discards: () => true };
+  files = { ...sandboxes, saved: () => false, discards: () => true };
   const say = async (text: string, id?: string) => {
     const task = id ? hub.sendTask(id, text) : hub.createTask('lead', text);
     await hub.wait(task.id);
@@ -223,8 +224,22 @@ it('starts a task again from its record when its files went with the sandbox', a
   expect(again).toContain('The new message:\n\nfix the review');
   expect((await say('more', id)).said).toMatch(/resume=thread-1: more/);
   // A home that was saved comes back with its session, and is scanned.
-  files = { saved: () => true, discards: () => false };
+  files = { ...sandboxes, saved: () => true, discards: () => false };
   await hub.closeCell(id, 'idle');
   expect(execs.filter((a) => a[1] === 'scan')).toHaveLength(1);
   expect((await say('last', id)).said).toMatch(/resume=thread-1: last/);
+});
+
+it('says which agents work remotely and whose sandbox is still there', async () => {
+  const { result } = await turn('anchi_spawn', { role: 'dev', task: 'x' });
+  files = {
+    saved: () => false,
+    discards: () => true,
+    remote: (agent) => agent === 'dev',
+    kept: () => [result.task, 't-gone'],
+  };
+  const of = (id: string) => hub.summaries().find((a) => a.id === id);
+  expect(of('dev')).toMatchObject({ role: true, remote: true, kept: [result.task] });
+  expect(of('lead')).not.toHaveProperty('remote');
+  expect(of('lead')).not.toHaveProperty('kept');
 });
