@@ -25,6 +25,7 @@ Follows the Keep a Changelog structure. The version comes from `anchi/package.js
 
 ### Fixed
 
+- The audit log of the host placement recorded the access of a task held to `read` or `comment` as empty. The limits themselves were enforced.
 - Merging a GitHub pull request through the merge queue, by auto-merge or by merging branches over GraphQL waits for approval like any other merge.
 - A task run again right after its cell failed no longer gets the cell that is still closing, and fails with it.
 - The saved home of a task deleted while its last save failed is removed at once.

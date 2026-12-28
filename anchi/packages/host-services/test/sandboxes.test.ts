@@ -264,6 +264,17 @@ describe('sandbox registrations', () => {
     expect(seen.length).toBe(3);
   });
 
+  it('records what a sandbox may do', async () => {
+    await proxy.registerSandbox(
+      spec('rev', { connectors: ['github'], access: { github: 'comment' }, comment_on: 'a/b#7' }),
+    );
+    expect(rows().at(-1)).toMatchObject({
+      event: 'register',
+      access: { github: 'comment' },
+      comment_on: 'a/b#7',
+    });
+  });
+
   it('injects the login of its own runtime only', async () => {
     const exp = Math.floor(Date.now() / 1000) + 3600;
     credentials.importCodex(codexToken(exp), 'acct-1');
