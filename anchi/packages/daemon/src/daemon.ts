@@ -44,6 +44,7 @@ import {
   type QuotaInfo,
   type Methods,
   type RoleUpdate,
+  type SandboxSettingsInfo,
   SETUP_ACTIONS,
   type SetupAction,
   type ServiceConnectorId,
@@ -75,7 +76,8 @@ import {
   PROXY_CONNECTORS,
   readProfile,
 } from './host-placement.ts';
-import { hostRegistrar, SandboxCells, sandboxSettings } from './sandbox-cells.ts';
+import { hostRegistrar, SandboxCells } from './sandbox-cells.ts';
+import { sandboxSettings, sandboxSettingsInfo, writeSandboxSettings } from './sandbox-settings.ts';
 import {
   APP_VERSION,
   AWS_PROFILE,
@@ -613,7 +615,6 @@ export class Daemon {
       );
   }
 
-  /** Read once, at the start: a sandbox must not change its backend while it runs. */
   private taskSandboxes(vm: HostTransport): SandboxCells | undefined {
     try {
       const settings = sandboxSettings(this.settings().sandboxes);
@@ -621,6 +622,7 @@ export class Daemon {
       return new SandboxCells({
         paths: vm.paths,
         settings,
+        isRole: (id) => this.hub.isRole(id),
         registrar: hostRegistrar(vm.client),
         log: this.log,
         exists: (task) => this.store.getTask(task) !== undefined,
@@ -636,6 +638,39 @@ export class Daemon {
     } catch (err) {
       this.log(`task sandboxes are off: ${(err as Error).message}`);
       return undefined;
+    }
+  }
+
+  /**
+   * Takes up a changed `sandboxes` setting. Turned on, it does what a start would have done;
+   * turned off, it holds from the next start, as tasks may be in sandboxes now.
+   */
+  private async applySandboxes(): Promise<void> {
+    if (!(this.vm instanceof HostTransport)) return;
+    if (!this.vm.sandboxes) {
+      this.vm.sandboxes = this.taskSandboxes(this.vm);
+      if (!this.vm.sandboxes) return;
+      this.log('task sandboxes are on');
+      await this.reapCells();
+      if (this.stopping) return;
+      if (this.opts.triggers !== false) this.triggers.start();
+      if (this.opts.hostLoginSync !== false) void this.syncHostLogins();
+      return;
+    }
+    try {
+      const settings = sandboxSettings(this.settings().sandboxes);
+      if (settings) this.vm.sandboxes.configure(settings);
+    } catch (err) {
+      this.log(`task sandboxes stay as they were: ${(err as Error).message}`);
+    }
+  }
+
+  private sandboxInfo(): SandboxSettingsInfo {
+    const roles = this.hub.roles().map((r) => r.id);
+    try {
+      return sandboxSettingsInfo(sandboxSettings(this.settings().sandboxes), roles);
+    } catch {
+      return sandboxSettingsInfo(undefined, roles);
     }
   }
 
@@ -1463,6 +1498,19 @@ export class Daemon {
       z.strictObject({}).parse(params ?? {});
       return (this.vm instanceof HostTransport && (await this.vm.sandboxes?.status())) || [];
     },
+    'sandboxes.settings': (params) => {
+      z.strictObject({}).parse(params ?? {});
+      this.hostOnly();
+      return this.sandboxInfo();
+    },
+    'sandboxes.update': async (params) => {
+      this.hostOnly();
+      writeSandboxSettings(this.opts.layout, params);
+      await this.applySandboxes();
+      const info = this.sandboxInfo();
+      this.log(`sandboxes: cloud ${info.cloud ?? 'off'}, task agents ${info.taskAgents}`);
+      return info;
+    },
     'host.enable': async (params) => {
       z.strictObject({}).parse(params ?? {});
       const vm = this.hostOnly();
@@ -2018,6 +2066,7 @@ export class Daemon {
           clearTimeout(settingsTimer);
           settingsTimer = setTimeout(() => {
             void this.pushEgressSettings();
+            void this.applySandboxes();
             // A higher maxCells lets tasks waiting for a cell start now.
             this.hub.roomChanged();
           }, 300);

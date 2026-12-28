@@ -1,4 +1,3 @@
-import { PeerSettings } from './PeerSettings.tsx';
 import { sanitizeLine } from '@anchi/core/sanitize';
 import {
   type AccessSummary,
@@ -6,7 +5,6 @@ import {
   type ConnectorId,
   type HostStatus,
   type Notifications,
-  type SandboxPlaceStatus,
   type ServiceConnectorId,
   type ServiceConnectorStatus,
   type SetupStatus,
@@ -17,15 +15,15 @@ import {
   type TokenConnectorId,
 } from '@anchi/protocol';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { MachinePicker, useApp } from '../App.tsx';
+import { useApp } from '../App.tsx';
 import type { ReleaseUpdate } from '../api.ts';
-import type { ProbeResult, SavedServer } from '@anchi/daemon/client';
 import { message, type Call } from '../api.ts';
 import { ConnectorLogo, connectorName } from '../logos.tsx';
 import { count } from '../format.ts';
 import { Icon, Modal } from '../ui.tsx';
 import { guideUrl, needsOAuthApp, TOKEN_SOURCE } from '../guides.ts';
 import { Roles } from './Roles.tsx';
+import { Sandboxes } from './Sandboxes.tsx';
 import { onHost, onVaultUnlocked, vaultLocked, VaultLockedCard } from '../vault.tsx';
 
 /** The sections of Settings, in the order of its navigation. */
@@ -34,7 +32,7 @@ export const SETTINGS_SECTIONS = [
   { id: 'connections', label: 'Connections', icon: 'link' },
   { id: 'roles', label: 'Roles', icon: 'users' },
   { id: 'skills', label: 'Skills', icon: 'book' },
-  { id: 'machines', label: 'Machines', icon: 'server' },
+  { id: 'sandboxes', label: 'Sandboxes', icon: 'server' },
   { id: 'security', label: 'Security & recovery', icon: 'key' },
   { id: 'about', label: 'About & updates', icon: 'info' },
 ] as const;
@@ -48,20 +46,11 @@ const SECTION_INTRO: Record<SettingsSection, string> = {
     'The kinds of temporary task agents your conductors make: what each is told, thinks with and may do.',
   skills:
     "Instructions agents can load. Assign them in an agent's Advanced tab. A GitHub skill stays at the commit it was added at until you update it.",
-  machines:
-    'Where your agents run. Most people only need this computer. Each machine keeps its own accounts and vault.',
+  sandboxes:
+    'Where tasks run: each in a sandbox of its own, on this computer or with a cloud provider.',
   security: 'The parts that keep agents sealed, and how to get back in if something breaks.',
-  about: 'The version of Anchi on this computer and on the selected machine.',
+  about: 'The version of Anchi on this computer, and the guide.',
 };
-
-/** Sections whose content belongs to the selected machine; the others are about the app. */
-const MACHINE_SCOPED: readonly SettingsSection[] = [
-  'accounts',
-  'connections',
-  'roles',
-  'skills',
-  'security',
-];
 
 export function SettingsView({
   section = 'accounts',
@@ -71,7 +60,7 @@ export function SettingsView({
   /** The role open under Roles. */
   role?: string;
 }) {
-  const { act, server, connections, setView, call } = useApp();
+  const { act, server, setView, call } = useApp();
   const [status, setStatus] = useState<SetupStatus>();
   const [skills, setSkills] = useState<SkillInfo[]>([]);
   const refresh = useCallback(() => {
@@ -80,7 +69,7 @@ export function SettingsView({
   }, [act, call]);
   useEffect(() => {
     if (server.status === 'connected') refresh();
-  }, [server.status, server.name, refresh]);
+  }, [server.status, refresh]);
   useEffect(() => onVaultUnlocked(refresh), [refresh]);
   const title = SETTINGS_SECTIONS.find((s) => s.id === section)!.label;
   const connected = server.status === 'connected';
@@ -109,12 +98,10 @@ export function SettingsView({
             <h1>{title}</h1>
             <p className="muted">{SECTION_INTRO[section]}</p>
           </div>
-          {connections.length > 1 && MACHINE_SCOPED.includes(section) && <MachinePicker />}
         </div>
-        {MACHINE_SCOPED.includes(section) && !connected && (
+        {section !== 'about' && !connected && (
           <div className="banner banner-warn">
-            {sanitizeLine(server.label)} is {server.status}. Connect it under Machines to change
-            these settings.
+            These settings can be changed once Anchi’s background service answers.
           </div>
         )}
         {section === 'accounts' &&
@@ -123,7 +110,7 @@ export function SettingsView({
           (locked ? (
             <VaultLockedCard status={status} onUnlocked={refresh} />
           ) : (
-            <Runtimes status={status} server={server.name} onChange={refresh} />
+            <Runtimes status={status} onChange={refresh} />
           ))}
         {section === 'connections' &&
           connected &&
@@ -139,28 +126,19 @@ export function SettingsView({
             onOpen={(id) => setView({ kind: 'settings', section: 'roles', role: id })}
           />
         )}
-        {section === 'skills' && connected && (
-          <Skills skills={skills} local={server.name === 'local'} onChange={refresh} />
-        )}
-        {section === 'machines' && (
-          <>
-            <ServerCard />
-            {connected && (
-              <details className="card more">
-                <summary>
-                  <Icon name="chevron" size={14} className="team-chevron" />
-                  <span className="col grow">
-                    <span className="strong">Link machines into a team</span>
-                    <span className="small muted">
-                      Let agents on different machines hand work to each other
-                    </span>
-                  </span>
-                </summary>
-                <PeerSettings key={server.name} />
-              </details>
-            )}
-          </>
-        )}
+        {section === 'skills' && connected && <Skills skills={skills} onChange={refresh} />}
+        {section === 'sandboxes' &&
+          connected &&
+          status &&
+          (onHost(status) ? (
+            <Sandboxes />
+          ) : (
+            <section className="card">
+              <p className="small muted">
+                Anchi runs its tasks in cells of the secure room here, not in sandboxes.
+              </p>
+            </section>
+          ))}
         {section === 'security' && connected && status && (
           <Security status={status} onChange={refresh} />
         )}
@@ -187,18 +165,17 @@ export function Connections({ status, onChange }: { status: SetupStatus; onChang
 
 /** The vault, the environment that seals agents, and the way back when a part of it is broken. */
 export function Security({ status, onChange }: { status: SetupStatus; onChange: () => void }) {
-  const { act, call, server } = useApp();
+  const { act, call } = useApp();
   const [lines, setLines] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
-  const where = server.name === 'local' ? 'this computer' : sanitizeLine(server.label);
   useEffect(
     () =>
-      window.anchi.onNotify((origin, name, params) => {
-        if (origin !== server.name || (name !== 'setup' && name !== 'reset')) return;
+      window.anchi.onNotify((name, params) => {
+        if (name !== 'setup' && name !== 'reset') return;
         const { line } = params as Notifications['setup'];
         setLines((l) => [...l.slice(-200), sanitizeLine(line)]);
       }),
-    [server.name],
+    [],
   );
   const repair = async () => {
     setBusy(true);
@@ -213,7 +190,6 @@ export function Security({ status, onChange }: { status: SetupStatus; onChange: 
   };
   const [startup, setStartup] = useState<boolean>();
   useEffect(() => {
-    if (server.name !== 'local') return;
     let current = true;
     void window.anchi
       .loginStartup()
@@ -222,7 +198,7 @@ export function Security({ status, onChange }: { status: SetupStatus; onChange: 
     return () => {
       current = false;
     };
-  }, [server.name]);
+  }, []);
   const running = status.vm === 'running' && status.installed;
   return (
     <>
@@ -240,17 +216,14 @@ export function Security({ status, onChange }: { status: SetupStatus; onChange: 
           <dl className="facts">
             <dt>Recovery key</dt>
             <dd>
-              <span className="mono">~/.config/anchi/vault.key</span> on {where}. It is the only way
-              to read the stored accounts: keep a copy somewhere safe.
+              <span className="mono">~/.config/anchi/vault.key</span> on this computer. It is the
+              only way to read the stored accounts: keep a copy somewhere safe.
             </dd>
           </dl>
         </section>
       )}
       {onHost(status) && (
-        <>
-          <SandboxesCard />
-          <HostPlacementCard status={status} busy={busy} onRepair={repair} lines={lines} />
-        </>
+        <HostPlacementCard status={status} busy={busy} onRepair={repair} lines={lines} />
       )}
       <section className="card" hidden={status.placement === 'host'}>
         <div className="row between">
@@ -259,7 +232,7 @@ export function Security({ status, onChange }: { status: SetupStatus; onChange: 
             {running ? 'Running' : sanitizeLine(status.vm)}
           </span>
         </div>
-        <p className="small muted">The sealed space agents run in, on {where}.</p>
+        <p className="small muted">The sealed space agents run in, on this computer.</p>
         <dl className="facts">
           <dt>Version</dt>
           <dd>
@@ -295,33 +268,24 @@ export function Security({ status, onChange }: { status: SetupStatus; onChange: 
           Keeps agents and schedules working when this window is closed. Anchi starts it when the
           app opens.
         </p>
-        {server.name === 'local' ? (
-          <div className="row gap">
-            <span className="grow">Start when I log in</span>
-            <span className="small muted">
-              {startup === undefined ? '' : startup ? 'On' : 'Off'}
-            </span>
-            <button
-              type="button"
-              className="btn btn-small"
-              role="switch"
-              aria-checked={!!startup}
-              disabled={startup === undefined}
-              onClick={() =>
-                void act(() => window.anchi.setLoginStartup(!startup)).then(
-                  (now) => now !== undefined && setStartup(now),
-                )
-              }
-            >
-              {startup ? 'Turn off' : 'Turn on'}
-            </button>
-          </div>
-        ) : (
-          <p className="small muted">
-            On a remote machine it starts with the machine. Stopping it is done there, with{' '}
-            <span className="mono">anchi daemon stop</span>.
-          </p>
-        )}
+        <div className="row gap">
+          <span className="grow">Start when I log in</span>
+          <span className="small muted">{startup === undefined ? '' : startup ? 'On' : 'Off'}</span>
+          <button
+            type="button"
+            className="btn btn-small"
+            role="switch"
+            aria-checked={!!startup}
+            disabled={startup === undefined}
+            onClick={() =>
+              void act(() => window.anchi.setLoginStartup(!startup)).then(
+                (now) => now !== undefined && setStartup(now),
+              )
+            }
+          >
+            {startup ? 'Turn off' : 'Turn on'}
+          </button>
+        </div>
       </section>
       <AccessReport />
     </>
@@ -345,8 +309,8 @@ function AccessReport() {
         </button>
       </div>
       <p className="small muted">
-        Recorded by the gatekeeper outside the cells: which agent sent how many requests, and what
-        was refused or held.
+        Recorded by the gatekeeper outside the sandboxes: which agent sent how many requests, and
+        what was refused or held.
       </p>
       {report && (
         <>
@@ -413,8 +377,9 @@ function AccessReport() {
   );
 }
 
-function About({ status }: { status?: SetupStatus }) {
-  const { server, setView } = useApp();
+export function About({ status }: { status?: SetupStatus }) {
+  const { act, server, setView } = useApp();
+  const newer = server.newer && sanitizeLine(server.newer);
   const [update, setUpdate] = useState<ReleaseUpdate | null>(null);
   useEffect(() => {
     let current = true;
@@ -437,7 +402,7 @@ function About({ status }: { status?: SetupStatus }) {
               ? `${update.currentVersion} · ${update.version} is available`
               : 'up to date, or not checked yet'}
           </dd>
-          <dt>{sanitizeLine(server.label)}</dt>
+          <dt>Background service</dt>
           <dd>
             {server.version ? `Anchi ${sanitizeLine(server.version)}` : 'version not reported'}
             {status?.guestVersion && !onHost(status)
@@ -445,8 +410,29 @@ function About({ status }: { status?: SetupStatus }) {
               : ''}
           </dd>
         </dl>
-        {update && (
-          <div className="row gap">
+        {newer && server.install === 'source' && (
+          <p className="small muted">
+            Anchi {newer} is available. Anchi runs from a source checkout here: upgrade it there
+            with git pull.
+          </p>
+        )}
+        {server.upgrading && (
+          <p className="small muted">
+            Upgrading Anchi and its parts. Tasks can start again when it finishes.
+          </p>
+        )}
+        <div className="row gap">
+          {((newer && server.install === 'release') || server.upgrading) && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={server.upgrading}
+              onClick={() => void act(() => window.anchi.upgrade())}
+            >
+              {server.upgrading ? 'Upgrading…' : `Upgrade to ${newer}`}
+            </button>
+          )}
+          {update && (
             <button
               type="button"
               className="btn"
@@ -454,14 +440,13 @@ function About({ status }: { status?: SetupStatus }) {
             >
               What’s new
             </button>
-            <span className="small muted">Upgrade a machine under Machines.</span>
-          </div>
-        )}
+          )}
+        </div>
       </section>
       <section className="card">
         <h2>Getting started</h2>
         <p className="small muted">
-          Open the guide again to prepare a machine, connect an AI account or create a first agent.
+          Open the guide again to prepare Anchi, connect an AI account or create a first agent.
         </p>
         <div className="row">
           <button type="button" className="btn" onClick={() => setView({ kind: 'welcome' })}>
@@ -473,17 +458,9 @@ function About({ status }: { status?: SetupStatus }) {
   );
 }
 
-/** The skills on the server: add from GitHub or (local server) a folder, update, remove. */
-export function Skills({
-  skills,
-  local,
-  onChange,
-}: {
-  skills: SkillInfo[];
-  local: boolean;
-  onChange: () => void;
-}) {
-  const { act, call, server } = useApp();
+/** The skills on the server: add from GitHub or a folder, update, remove. */
+export function Skills({ skills, onChange }: { skills: SkillInfo[]; onChange: () => void }) {
+  const { act, call } = useApp();
   const [url, setUrl] = useState('');
   const [result, setResult] = useState<SkillAddResult>();
   const [updates, setUpdates] = useState<Record<string, SkillUpdate>>({});
@@ -514,15 +491,13 @@ export function Skills({
         <button type="submit" className="btn btn-primary" disabled={!url.trim()}>
           Add from GitHub
         </button>
-        {local && (
-          <button
-            type="button"
-            className="btn"
-            onClick={() => void act(() => window.anchi.addSkillFolder(server.name)).then(added)}
-          >
-            Add a folder…
-          </button>
-        )}
+        <button
+          type="button"
+          className="btn"
+          onClick={() => void act(() => window.anchi.addSkillFolder()).then(added)}
+        >
+          Add a folder…
+        </button>
       </form>
       {result && (
         <div className="banner">
@@ -628,283 +603,6 @@ export function Skills({
   );
 }
 
-type Provider = 'instabox' | 'ssh';
-
-/** Where the daemon, vault and cells run: this computer, or a saved remote server. */
-export function ServerCard() {
-  const { server, connections, selectServer } = useApp();
-  const [servers, setServers] = useState<SavedServer[]>([{ name: 'local', target: 'local' }]);
-  const [adding, setAdding] = useState(false);
-  const [added, setAdded] = useState<{ saved: SavedServer; probe: ProbeResult }>();
-  const [error, setError] = useState('');
-  const run = async (fn: () => Promise<unknown>) => {
-    setError('');
-    try {
-      await fn();
-    } catch (err) {
-      setError(message(err));
-    }
-  };
-  useEffect(() => {
-    void window.anchi.servers().then(setServers);
-  }, [server.name, connections.length]);
-  return (
-    <section className="card">
-      <p className="small muted">
-        Select a machine to manage its AI accounts, connections and skills. Your other machines stay
-        connected.
-      </p>
-      {connections.map((node) => {
-        const active = node.name === server.name;
-        const saved = servers.find((s) => s.target === node.name);
-        return (
-          <div key={node.name} className={`machine-row ${active ? 'selected' : ''}`}>
-            <button
-              type="button"
-              className="machine-choice"
-              aria-pressed={active}
-              aria-label={`Configure ${node.label}`}
-              onClick={() => selectServer(node.name)}
-            >
-              <span className="machine-icon">
-                <Icon name="server" size={20} />
-              </span>
-              <span className="col grow min0">
-                <span className="strong ellipsis">{sanitizeLine(node.label)}</span>
-                <span className="small muted ellipsis">
-                  {sanitizeLine(node.name === 'local' ? 'This computer' : node.name)}
-                  {node.version ? ` · Anchi ${node.version}` : ''}
-                </span>
-              </span>
-              <span className="machine-status small">
-                <span className={`dot dot-${node.status}`} />
-                {node.status}
-              </span>
-              {active && <Icon name="check" size={18} />}
-            </button>
-            <div className="row gap machine-actions">
-              {node.status === 'needs-setup' || node.status === 'installing' ? (
-                <button
-                  type="button"
-                  className="btn btn-small"
-                  disabled={node.status === 'installing'}
-                  onClick={() =>
-                    void run(async () => {
-                      if (await window.anchi.initializeServer(node.name)) {
-                        setAdded(undefined);
-                        selectServer(node.name);
-                      }
-                    })
-                  }
-                >
-                  {node.status === 'installing' ? 'Initializing…' : 'Initialize'}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="btn btn-small"
-                  onClick={() =>
-                    void run(() =>
-                      window.anchi.connectServer(
-                        node.name,
-                        node.status === 'disconnected' || node.status === 'error',
-                      ),
-                    )
-                  }
-                >
-                  {node.status === 'disconnected' || node.status === 'error'
-                    ? 'Connect'
-                    : 'Disconnect'}
-                </button>
-              )}
-              {((node.newer && node.install === 'release') || node.upgrading) && (
-                <button
-                  type="button"
-                  className="btn btn-small btn-primary"
-                  disabled={node.upgrading}
-                  onClick={() => void run(() => window.anchi.upgradeServer(node.name))}
-                >
-                  {node.upgrading ? 'Upgrading…' : `Upgrade to ${node.newer}`}
-                </button>
-              )}
-              {saved && saved.name !== 'local' && (
-                <button
-                  type="button"
-                  className="btn btn-small"
-                  disabled={node.status === 'installing' || node.upgrading}
-                  onClick={() =>
-                    void run(() => window.anchi.removeServer(saved.name).then(setServers))
-                  }
-                >
-                  Remove
-                </button>
-              )}
-            </div>
-            {node.error && (
-              <p className="small tone-warn machine-error">{sanitizeLine(node.error)}</p>
-            )}
-            {node.upgrading && (
-              <p className="small muted machine-error">
-                Upgrading Anchi and its parts. Tasks can start again when it finishes.
-              </p>
-            )}
-            {node.newer && node.install === 'source' && (
-              <p className="small muted machine-error">
-                Anchi {node.newer} is available. This machine runs Anchi from a source checkout:
-                upgrade it from the checkout
-                {node.name === 'local' ? '' : ` (scripts/remote.sh ${sanitizeLine(node.name)})`}.
-              </p>
-            )}
-          </div>
-        );
-      })}
-      {added && <ProbeNote added={added} onUse={() => selectServer(added.saved.target)} />}
-      {adding ? (
-        <AddServer
-          onCancel={() => setAdding(false)}
-          onAdded={(result) => {
-            setAdded(result);
-            setAdding(false);
-            void window.anchi.servers().then(setServers);
-            if (result.probe.kind === 'ok') selectServer(result.saved.target);
-          }}
-        />
-      ) : (
-        <button
-          type="button"
-          className="btn btn-small runtime-action"
-          onClick={() => {
-            setAdded(undefined);
-            setAdding(true);
-          }}
-        >
-          Add a machine
-        </button>
-      )}
-      {error && <div className="banner banner-error">{error}</div>}
-    </section>
-  );
-}
-
-function AddServer({
-  onCancel,
-  onAdded,
-}: {
-  onCancel: () => void;
-  onAdded: (result: { saved: SavedServer; probe: ProbeResult }) => void;
-}) {
-  const [provider, setProvider] = useState<Provider>('ssh');
-  const [name, setName] = useState('');
-  const [where, setWhere] = useState('');
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  const target = `${provider}:${where.trim()}`;
-  return (
-    <form
-      className="drawer"
-      onKeyDown={(e) => {
-        if (e.key === 'Escape') onCancel();
-      }}
-      onSubmit={(e) => {
-        e.preventDefault();
-        setBusy(true);
-        setError('');
-        window.anchi
-          .addServer(name.trim(), target)
-          .then(onAdded, (err) => setError(message(err)))
-          .finally(() => setBusy(false));
-      }}
-    >
-      <h2>{provider === 'ssh' ? 'Add a machine over SSH' : 'Add an instabox box'}</h2>
-      <p className="small muted">
-        {provider === 'ssh'
-          ? 'Any Linux server that ssh on this computer already reaches with a key (no password prompt), as in ~/.ssh/config. Anchi uses your SSH keys and stores no password.'
-          : 'A box you are signed in to with the instabox command line.'}
-      </p>
-      <div className="grid2">
-        <label className="field">
-          <span className="small strong">Name</span>
-          <input
-            value={name}
-            placeholder="my-server"
-            spellCheck={false}
-            autoFocus
-            onChange={(e) => setName(e.target.value)}
-          />
-        </label>
-        <label className="field">
-          <span className="small strong">{provider === 'instabox' ? 'Machine' : 'Host'}</span>
-          <input
-            value={where}
-            placeholder={
-              provider === 'instabox' ? 'anchi-server' : 'dev@203.0.113.7 or a Host alias'
-            }
-            spellCheck={false}
-            onChange={(e) => setWhere(e.target.value)}
-          />
-        </label>
-      </div>
-      {error && <div className="banner banner-error">{error}</div>}
-      <div className="row gap">
-        <button
-          type="submit"
-          className="btn btn-primary"
-          disabled={busy || !name.trim() || !where.trim()}
-        >
-          {busy ? 'Checking…' : 'Check and save'}
-        </button>
-        <button type="button" className="btn" onClick={onCancel}>
-          Cancel
-        </button>
-        <span className="grow" />
-        <button
-          type="button"
-          className="link small"
-          onClick={() => {
-            setProvider(provider === 'ssh' ? 'instabox' : 'ssh');
-            setWhere('');
-          }}
-        >
-          {provider === 'ssh' ? 'Other ways: add an instabox box' : 'Add over SSH instead'}
-        </button>
-      </div>
-    </form>
-  );
-}
-
-/** What trying a newly saved server found, and the next step. */
-export function ProbeNote({
-  added: { saved, probe },
-  onUse,
-}: {
-  added: { saved: SavedServer; probe: ProbeResult };
-  onUse: () => void;
-}) {
-  if (probe.kind === 'ok') {
-    return (
-      <div className="banner row gap">
-        <span className="grow">{saved.name} answers.</span>
-        <button type="button" className="btn btn-small" onClick={onUse}>
-          Use {saved.name}
-        </button>
-      </div>
-    );
-  }
-  if (probe.kind === 'bridge-missing') {
-    return (
-      <div className="banner banner-warn">
-        Saved {saved.name}. Choose Initialize on its machine card to install Anchi, then continue
-        with environment setup.
-      </div>
-    );
-  }
-  return (
-    <div className="banner banner-warn">
-      Saved {saved.name}, but it did not answer: {sanitizeLine(probe.detail)}
-    </div>
-  );
-}
-
 /** Refusal codes from the guest's admin scripts, in words; anything else shows as it came. */
 const REFUSALS: Record<string, string> = {
   HERMES_BASE_URL_INVALID:
@@ -998,17 +696,10 @@ const CODEX_LOGIN: Record<string, string> = {
   HOST_LOGIN_UNAVAILABLE: 'has a Codex login Anchi could not read',
 };
 
-/**
- * The daemon reads the Codex login of the machine it runs on, so a remote server needs its own:
- * the codes become what to run, and where.
- */
-export function codexLoginHelp(code: string, server: string): string | undefined {
+/** What the user has to do about a Codex login that cannot be imported. */
+export function codexLoginHelp(code: string): string | undefined {
   const state = CODEX_LOGIN[code];
-  if (!state) return undefined;
-  if (server === 'local') return `This computer ${state}. Run codex login, then Set up again.`;
-  const host = server.slice(server.indexOf(':') + 1);
-  const shell = server.startsWith('instabox:') ? `instabox ssh ${host}` : `ssh ${host}`;
-  return `${host} ${state}. Run ${shell}, then codex login --device-auth there, then Set up again.`;
+  return state && `This computer ${state}. Run codex login, then Set up again.`;
 }
 
 /** How each runtime is set up from here: its host login imported, or a form. */
@@ -1020,16 +711,16 @@ const RUNTIMES: Record<
     account: string;
     fields?: Field[];
     note: string;
-    save: (call: Call, v: Record<string, string>, server: string) => Promise<unknown>;
+    save: (call: Call, v: Record<string, string>) => Promise<unknown>;
   }
 > = {
   codex: {
     name: 'Codex',
     account: 'ChatGPT',
-    note: "Or import that machine's own Codex login (codex login).",
-    save: (call, _, server) =>
+    note: 'Or import the login of the codex command here (codex login).',
+    save: (call) =>
       call('setup.importCodex').catch((err: unknown) => {
-        throw new Error(codexLoginHelp(message(err), server) ?? message(err));
+        throw new Error(codexLoginHelp(message(err)) ?? message(err));
       }),
   },
   claude: {
@@ -1043,7 +734,7 @@ const RUNTIMES: Record<
         placeholder: 'from claude setup-token, or an Anthropic API key',
       },
     ],
-    note: 'Or paste a token from claude setup-token, or an API key. Stored in the vault on the server, never shown again.',
+    note: 'Or paste a token from claude setup-token, or an API key. Stored in the vault, never shown again.',
     save: (call, v) => call('setup.importClaude', { token: v.token! }),
   },
   hermes: {
@@ -1054,7 +745,7 @@ const RUNTIMES: Record<
       { key: 'model', label: 'Model', placeholder: "the endpoint's model id" },
       { key: 'apiKey', label: 'API key', secret: true },
     ],
-    note: 'Any OpenAI-compatible endpoint. The key is stored in the vault on the server.',
+    note: 'Any OpenAI-compatible endpoint. The key is stored in the vault.',
     save: (call, v) =>
       call('setup.importHermes', { baseUrl: v.baseUrl!, model: v.model!, apiKey: v.apiKey! }),
   },
@@ -1091,15 +782,7 @@ function runtimeState(status: SetupStatus, id: RuntimeId): { ok: boolean; detail
   }
 }
 
-export function Runtimes({
-  status,
-  server,
-  onChange,
-}: {
-  status: SetupStatus;
-  server: string;
-  onChange: () => void;
-}) {
+export function Runtimes({ status, onChange }: { status: SetupStatus; onChange: () => void }) {
   const { act, call } = useApp();
   const [open, setOpen] = useState<RuntimeId>();
   const buttons = useRef(new Map<RuntimeId, HTMLButtonElement>());
@@ -1111,7 +794,7 @@ export function Runtimes({
     <section className="accounts">
       <div className="grid3">
         {(Object.keys(RUNTIMES) as RuntimeId[])
-          // Hermes agents run on a remote server only.
+          // Hermes agents do not run in task sandboxes yet.
           .filter((id) => id !== 'hermes' || !onHost(status) || status.hermes?.connected)
           .map((id) => {
             const rt = RUNTIMES[id];
@@ -1127,10 +810,8 @@ export function Runtimes({
                   </span>
                 </div>
                 <span className="small muted">{sanitizeLine(detail)}</span>
-                {id === 'codex' && <CodexSignIn server={server} connected={ok} onDone={onChange} />}
-                {id === 'claude' && (
-                  <ClaudeSignIn server={server} connected={ok} onDone={onChange} />
-                )}
+                {id === 'codex' && <CodexSignIn connected={ok} onDone={onChange} />}
+                {id === 'claude' && <ClaudeSignIn connected={ok} onDone={onChange} />}
                 <button
                   type="button"
                   className="btn btn-small runtime-action"
@@ -1139,7 +820,7 @@ export function Runtimes({
                   aria-controls={rt.fields ? `runtime-${id}` : undefined}
                   onClick={() => {
                     if (rt.fields) return setOpen(open === id ? undefined : id);
-                    void act(() => rt.save(call, {}, server), `${rt.name} connected`).then(
+                    void act(() => rt.save(call, {}), `${rt.name} connected`).then(
                       (r) => r && onChange(),
                     );
                   }}
@@ -1161,7 +842,7 @@ export function Runtimes({
                     fields={rt.fields}
                     note={rt.note}
                     submit={async (v) => {
-                      await rt.save(call, v, server);
+                      await rt.save(call, v);
                       setOpen(undefined);
                       onChange();
                     }}
@@ -1177,26 +858,18 @@ export function Runtimes({
 }
 
 /**
- * ChatGPT sign-in for Codex without a terminal: the daemon (on whichever machine) starts a
+ * ChatGPT sign-in for Codex without a terminal: the daemon starts a
  * device-code login and returns a page and code; the user finishes in any browser, and the
  * daemon's `codexSignIn` notification ends the wait.
  */
-export function CodexSignIn({
-  server,
-  connected,
-  onDone,
-}: {
-  server: string;
-  connected: boolean;
-  onDone: () => void;
-}) {
+export function CodexSignIn({ connected, onDone }: { connected: boolean; onDone: () => void }) {
   const { act, call } = useApp();
   const [code, setCode] = useState<{ verificationUrl: string; userCode: string }>();
   const [failed, setFailed] = useState<string>();
   useEffect(
     () =>
-      window.anchi.onNotify((origin, name, params) => {
-        if (origin !== server || name !== 'codexSignIn') return;
+      window.anchi.onNotify((name, params) => {
+        if (name !== 'codexSignIn') return;
         const p = params as Notifications['codexSignIn'];
         setCode(undefined);
         if (p.state === 'done') {
@@ -1204,7 +877,7 @@ export function CodexSignIn({
           onDone();
         } else setFailed(sanitizeLine(p.message ?? 'The sign-in did not finish.'));
       }),
-    [server, onDone],
+    [onDone],
   );
   const start = async () => {
     setFailed(undefined);
@@ -1260,26 +933,18 @@ export function CodexSignIn({
 
 /**
  * Claude sign-in without a terminal: the daemon runs `claude setup-token` and returns the page.
- * On this computer the page finishes by itself; for a remote server it shows a code to paste
+ * On this computer the page finishes by itself; where the daemon has no browser it shows a code to paste
  * here. The daemon's `claudeSignIn` notification ends the wait.
  */
-function ClaudeSignIn({
-  server,
-  connected,
-  onDone,
-}: {
-  server: string;
-  connected: boolean;
-  onDone: () => void;
-}) {
+function ClaudeSignIn({ connected, onDone }: { connected: boolean; onDone: () => void }) {
   const { act, call } = useApp();
   const [page, setPage] = useState<{ url: string; codeRequired: boolean }>();
   const [code, setCode] = useState('');
   const [failed, setFailed] = useState<string>();
   useEffect(
     () =>
-      window.anchi.onNotify((origin, name, params) => {
-        if (origin !== server || name !== 'claudeSignIn') return;
+      window.anchi.onNotify((name, params) => {
+        if (name !== 'claudeSignIn') return;
         const p = params as Notifications['claudeSignIn'];
         setPage(undefined);
         setCode('');
@@ -1288,7 +953,7 @@ function ClaudeSignIn({
           onDone();
         } else setFailed(sanitizeLine(p.message ?? 'The sign-in did not finish.'));
       }),
-    [server, onDone],
+    [onDone],
   );
   const start = async () => {
     setFailed(undefined);
@@ -1386,7 +1051,7 @@ function TokenNote({ id }: { id: ConnectorId | ServiceConnectorId }) {
     <>
       {TOKEN_SOURCE[id]} <GuideLink id={id} />
       <br />
-      Stored in the vault on the server, never shown again.
+      Stored in the vault, never shown again.
     </>
   );
 }
@@ -1404,7 +1069,7 @@ function OAuthAppForm({
   done: () => void;
   onCancel: () => void;
 }) {
-  const { act, call, server } = useApp();
+  const { act, call } = useApp();
   if (id === 'gmail' || id === 'drive') {
     return (
       <div
@@ -1421,10 +1086,9 @@ function OAuthAppForm({
           className="btn btn-primary drawer-save"
           autoFocus
           onClick={() =>
-            void act(
-              () => window.anchi.importGoogleClient(server.name),
-              'Google client imported',
-            ).then((imported) => imported && done())
+            void act(() => window.anchi.importGoogleClient(), 'Google client imported').then(
+              (imported) => imported && done(),
+            )
           }
         >
           Choose client JSON…
@@ -1518,7 +1182,7 @@ function ProxyConnectors({
                     <button
                       type="button"
                       className="btn btn-small"
-                      title="Uses the login of the gh command line on this machine"
+                      title="Uses the login of the gh command line on this computer"
                       onClick={() =>
                         void act(() => call('connectors.importGh'), 'GitHub connected').then(
                           (done) => done && onChange(),
@@ -1550,7 +1214,7 @@ function ProxyConnectors({
                   fields={[{ key: 'profile', label: 'Profile name', placeholder: 'dev-readonly' }]}
                   note={
                     <>
-                      A profile of the AWS command line on this machine, such as an SSO profile.
+                      A profile of the AWS command line on this computer, such as an SSO profile.
                       Anchi keeps its temporary credentials renewed. Agents with the AWS connection
                       can do what the profile’s role allows: choose a narrow one.{' '}
                       <GuideLink id="aws" />
@@ -1656,7 +1320,7 @@ export function Services({
       'sign-in opened in your browser',
     );
   };
-  // Only Slack's service runs beside task sandboxes; the others need a remote server. One that
+  // Only Slack's service runs beside task sandboxes; the others do not yet. One that
   // was connected here stays, so that it can be disconnected.
   const host = onHost(status);
   const usable = (s: ServiceConnectorStatus) =>
@@ -1791,93 +1455,10 @@ export function Services({
       })}
       {elsewhere.length > 0 && (
         <p className="small muted">
-          {elsewhere.join(', ')}: for agents on a remote server only. Add one under Machines.
+          {elsewhere.join(', ')}: not available to agents in task sandboxes yet.
         </p>
       )}
     </Group>
-  );
-}
-
-const PLACE: Record<SandboxPlaceStatus['place'], { title: string; about: string }> = {
-  local: { title: 'This computer', about: 'Docker Sandboxes' },
-  remote: { title: 'Remote machines', about: 'instabox, billed to your account' },
-};
-
-/** The places tasks can run in, asked again on demand; undefined until the first answer. */
-export function useSandboxes(active = true) {
-  const { call, server } = useApp();
-  const [places, setPlaces] = useState<SandboxPlaceStatus[]>();
-  const [error, setError] = useState('');
-  const refresh = useCallback(() => {
-    setPlaces(undefined);
-    setError('');
-    void call('sandboxes.status').then(setPlaces, (err) => setError(sanitizeLine(message(err))));
-  }, [call]);
-  useEffect(() => {
-    if (active && server.status === 'connected') refresh();
-  }, [active, server.status, refresh]);
-  return { places, error, refresh };
-}
-
-export function SandboxPlaces({ places }: { places: SandboxPlaceStatus[] }) {
-  if (!places.length)
-    return (
-      <div className="banner banner-warn">
-        Off: agents cannot run on this computer yet. Add{' '}
-        <span className="mono">sandboxes: sbx</span> (this computer) or{' '}
-        <span className="mono">sandboxes: instabox</span> (remote machines) to{' '}
-        <span className="mono">~/.anchi/settings.yaml</span>, then restart the background service
-        with <span className="mono">anchi daemon stop</span> and{' '}
-        <span className="mono">anchi daemon start</span>.
-      </div>
-    );
-  return (
-    <>
-      {places.map((p) => (
-        <div key={p.place} className="col gap-xs sandbox-place">
-          <div className="row gap">
-            <span className="strong">{PLACE[p.place].title}</span>
-            <span className="small muted grow">{PLACE[p.place].about}</span>
-            {p.default && <span className="tag tag-off">Default</span>}
-            <span className={`tag ${p.problem ? 'tag-warn' : 'tag-ok'}`}>
-              {p.problem ? 'Not ready' : 'Ready'}
-            </span>
-          </div>
-          {p.problem && <span className="small tone-warn">{sanitizeLine(p.problem)}</span>}
-          {p.agents.length > 0 && (
-            <span className="small muted">
-              Tasks of {p.agents.map((id) => `@${sanitizeLine(id)}`).join(', ')} run here unless
-              their conductor chooses otherwise.
-            </span>
-          )}
-        </div>
-      ))}
-    </>
-  );
-}
-
-/** Where this computer's agents run: each task in a sandbox of its own, here or remote. */
-function SandboxesCard() {
-  const { places, error, refresh } = useSandboxes();
-  return (
-    <section className="card">
-      <div className="row between">
-        <h2>Task sandboxes</h2>
-        <button type="button" className="btn btn-small" onClick={refresh}>
-          Check again
-        </button>
-      </div>
-      <p className="small muted">
-        Every task runs in a sandbox of its own, which is deleted with its files ten idle minutes
-        after its last turn.
-      </p>
-      {error && <div className="banner banner-error">{error}</div>}
-      {places ? (
-        <SandboxPlaces places={places} />
-      ) : (
-        !error && <p className="small muted">Checking…</p>
-      )}
-    </section>
   );
 }
 

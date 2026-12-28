@@ -11,7 +11,7 @@ import {
 } from '@anchi/core';
 import type { AgentSummary, TaskRow } from '@anchi/protocol';
 import { z } from 'zod';
-import { PLACES } from './sandbox-cells.ts';
+import { PLACES } from './sandbox-settings.ts';
 import type { TaskStep } from './workflows.ts';
 
 /** What a tool call knows about its caller; established by the daemon, never by the cell. */

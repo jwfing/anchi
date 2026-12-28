@@ -13,37 +13,35 @@ import { BUILDER, useApp } from '../App.tsx';
 import { accountName, Icon } from '../ui.tsx';
 import { message } from '../api.ts';
 import { onHost } from '../vault.tsx';
-import { CodexSignIn, Runtimes, SandboxPlaces, ServerCard, useSandboxes } from './Settings.tsx';
+import { SandboxPlaces, useSandboxes } from './Sandboxes.tsx';
+import { CodexSignIn, Runtimes } from './Settings.tsx';
 
-/**
- * Whether this window finished or skipped the guide for a server: a server switched to later may
- * still need preparing. Storage may be refused.
- */
-export function onboarded(server: string): boolean {
+/** Whether this window finished or skipped the guide. Storage may be refused. */
+export function onboarded(): boolean {
   try {
-    return localStorage.getItem(`anchi.onboarded:${server}`) === '1';
+    return localStorage.getItem('anchi.onboarded:local') === '1';
   } catch {
     return false;
   }
 }
-export function setOnboarded(server: string) {
+export function setOnboarded() {
   try {
-    localStorage.setItem(`anchi.onboarded:${server}`, '1');
+    localStorage.setItem('anchi.onboarded:local', '1');
   } catch {
     // The guide shows again next time.
   }
 }
 
 /** The guide's stages, in order; each covers one or more of the daemon's welcome steps. */
-type Stage = 'machine' | 'prepare' | 'runtime' | 'start';
+type Stage = 'connect' | 'prepare' | 'runtime' | 'start';
 const STAGES: { id: Stage; title: string; covers: WelcomeStep[] }[] = [
-  { id: 'machine', title: 'Choose where Anchi runs', covers: [] },
+  { id: 'connect', title: 'Start Anchi', covers: [] },
   { id: 'prepare', title: 'Prepare the environment', covers: ['environment', 'vault'] },
   { id: 'runtime', title: 'Connect a runtime', covers: ['runtime'] },
   { id: 'start', title: 'Meet your first agent', covers: ['agent', 'task'] },
 ];
 
-/** The stage a status puts the user in, once the machine is chosen. */
+/** The stage a status puts the user in, once the daemon answers. */
 export function stageFor(step: WelcomeStep): Stage | 'done' {
   return step === 'done' ? 'done' : STAGES.find((s) => s.covers.includes(step))!.id;
 }
@@ -67,7 +65,6 @@ const STARTERS = [
 export function WelcomeView({ onFinish }: { onFinish: () => void }) {
   const { model, server, act, setView, call } = useApp();
   const [status, setStatus] = useState<SetupStatus>();
-  const [machines, setMachines] = useState(false);
   const [details, setDetails] = useState(false);
   const [failed, setFailed] = useState('');
   const [lines, setLines] = useState<string[]>([]);
@@ -80,15 +77,15 @@ export function WelcomeView({ onFinish }: { onFinish: () => void }) {
   }, [call]);
   useEffect(() => {
     if (server.status === 'connected') refresh();
-  }, [server.status, server.name, refresh]);
+  }, [server.status, refresh]);
   useEffect(
     () =>
-      window.anchi.onNotify((origin, name, params) => {
-        if (origin !== server.name || name !== 'setup') return;
+      window.anchi.onNotify((name, params) => {
+        if (name !== 'setup') return;
         const { line } = params as Notifications['setup'];
         setLines((l) => [...l.slice(-200), sanitizeLine(line)]);
       }),
-    [server.name],
+    [],
   );
   // A preparation started elsewhere (or before the window closed) is followed until it ends.
   useEffect(() => {
@@ -98,16 +95,15 @@ export function WelcomeView({ onFinish }: { onFinish: () => void }) {
   }, [status?.preparing, refresh]);
 
   // Roles are not given tasks, so they are no first agent.
-  const agents = model.agents.filter((a) => a.id !== BUILDER && !a.role && !a.peer);
+  const agents = model.agents.filter((a) => a.id !== BUILDER && !a.role);
   const step = status ? welcomeStep(status, model.agents, Object.values(model.tasks)) : undefined;
-  const stage: Stage | 'done' = server.status !== 'connected' || !step ? 'machine' : stageFor(step);
+  const stage: Stage | 'done' = server.status !== 'connected' || !step ? 'connect' : stageFor(step);
   // On this computer tasks run in sandboxes behind Anchi's services; a server has a secure room.
-  const host = status ? onHost(status) : server.name === 'local';
+  const host = status ? onHost(status) : true;
   const sandboxes = useSandboxes(host && (stage === 'start' || stage === 'runtime'));
   // The three cards: the services or the secure room (with where it runs), an AI account, the first agent.
   const at = stage === 'done' ? 3 : stage === 'start' ? 2 : stage === 'runtime' ? 1 : 0;
   const state = (n: number) => (n < at ? 'done' : n === at ? 'now' : 'later');
-  const where = server.name === 'local' ? 'this computer' : sanitizeLine(server.label);
 
   const prepare = async () => {
     if (!status) return;
@@ -125,7 +121,7 @@ export function WelcomeView({ onFinish }: { onFinish: () => void }) {
     refresh();
   };
 
-  // A machine that was never set up is prepared as soon as the guide knows it: the system
+  // Anchi that was never set up is prepared as soon as the guide knows it: the system
   // dialog still asks first, and declining it leaves the Set up button. Once per guide.
   const offered = useRef(false);
   useEffect(() => {
@@ -154,7 +150,7 @@ export function WelcomeView({ onFinish }: { onFinish: () => void }) {
     if (!agent) return;
     const task = await act(() => call('tasks.create', { agentId: agent.id, text }));
     if (!task) return;
-    setOnboarded(server.name);
+    setOnboarded();
     onFinish();
     setView({ kind: 'agent', agentId: agent.id });
   };
@@ -166,7 +162,7 @@ export function WelcomeView({ onFinish }: { onFinish: () => void }) {
   const blocked = host && sandboxes.places && !sandboxesReady(sandboxes.places) && (
     <>
       <span>Tasks need a place to run first.</span>
-      <SandboxPlaces places={sandboxes.places} />
+      <SandboxPlaces places={sandboxes.places} onTurnOn={sandboxes.refresh} />
       <div className="row">
         <button type="button" className="btn" onClick={sandboxes.refresh}>
           Check again
@@ -180,7 +176,7 @@ export function WelcomeView({ onFinish }: { onFinish: () => void }) {
     </span>
   );
   const finish = () => {
-    setOnboarded(server.name);
+    setOnboarded();
     onFinish();
   };
 
@@ -205,12 +201,7 @@ export function WelcomeView({ onFinish }: { onFinish: () => void }) {
             text="Sending, posting and merging ask first. You approve or deny in one click."
           />
         </div>
-        <span className="small muted">
-          Runs on {where}.{' '}
-          <button type="button" className="link" onClick={() => setMachines(!machines)}>
-            {machines ? 'Hide machines' : 'Use another machine'}
-          </button>
-        </span>
+        <span className="small muted">Runs on this computer.</span>
       </aside>
       <div className="welcome-steps scroll">
         <div className="row between">
@@ -222,17 +213,6 @@ export function WelcomeView({ onFinish }: { onFinish: () => void }) {
             {stage === 'done' ? 'Go to your agents' : 'Skip for now'}
           </button>
         </div>
-
-        {(machines || server.status !== 'connected') && (
-          <section className="card">
-            <h3>Where Anchi runs</h3>
-            <p className="small muted">
-              Anchi keeps its agents, accounts and task cells on one machine. Start with this
-              computer; a remote server can be added now or later.
-            </p>
-            <ServerCard />
-          </section>
-        )}
 
         <section
           className={`step-card step-card-${state(0)}`}
@@ -259,14 +239,14 @@ export function WelcomeView({ onFinish }: { onFinish: () => void }) {
             {server.status !== 'connected' ? (
               <span className="small muted">
                 {server.status === 'error'
-                  ? `Anchi cannot reach ${where}. Choose a machine above.`
-                  : `Starting Anchi on ${where}…`}
+                  ? `Anchi’s background service does not answer: ${sanitizeLine(server.error ?? 'trying again')}`
+                  : 'Starting Anchi…'}
               </span>
             ) : at > 0 ? (
               <span className="small muted">
                 {host
                   ? 'The gatekeeper between your agents and the network, and the vault that holds your accounts, on this computer.'
-                  : `The sealed space agents run in, and the vault that holds your accounts, on ${where}.`}
+                  : `The sealed space agents run in, and the vault that holds your accounts, on this computer.`}
               </span>
             ) : status?.host?.missing.length ? (
               <>
@@ -287,7 +267,7 @@ export function WelcomeView({ onFinish }: { onFinish: () => void }) {
                       : nextSetupAction(status) === 'vm-start'
                         ? 'The secure room is stopped. Setting up starts it.'
                         : nextSetupAction(status) === 'install'
-                          ? `Installs the sealed space agents run in, the vault and the gatekeeper on ${where}. The first time takes several minutes.`
+                          ? `Installs the sealed space agents run in, the vault and the gatekeeper on this computer. The first time takes several minutes.`
                           : 'Unlocks the vault that holds your accounts.'}
                   </span>
                   <div className="row gap">
@@ -360,13 +340,13 @@ export function WelcomeView({ onFinish }: { onFinish: () => void }) {
                   already sign in to ChatGPT. Anchi stores the login in the vault as soon as it
                   exists.
                 </span>
-                <CodexSignIn server={server.name} connected={false} onDone={refresh} />
+                <CodexSignIn connected={false} onDone={refresh} />
               </div>
             )}
             {at === 1 && off && blocked}
             {at === 1 && !off && status && (
               <>
-                <Runtimes status={status} server={server.name} onChange={refresh} />
+                <Runtimes status={status} onChange={refresh} />
                 {runtimeReady(status) && (
                   <div className="row">
                     <button type="button" className="btn btn-primary" onClick={refresh}>
@@ -458,8 +438,8 @@ export function WelcomeView({ onFinish }: { onFinish: () => void }) {
           <span className="col grow gap-xs">
             <span className="strong">Keep a copy of your recovery key</span>
             <span className="small">
-              <span className="mono">~/.config/anchi/vault.key</span> on {where} is the only way to
-              read the accounts you connect. Back it up once {ready}.
+              <span className="mono">~/.config/anchi/vault.key</span> on this computer is the only
+              way to read the accounts you connect. Back it up once {ready}.
             </span>
           </span>
         </div>

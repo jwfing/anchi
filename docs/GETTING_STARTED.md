@@ -172,18 +172,16 @@ scripts/anchi setup install    # on a remote server, when the change touches the
 
 These steps are the same for both installation methods and both platforms. From a source
 checkout, replace `anchi` with `scripts/anchi`. They prepare the host placement; to run agents,
-set up a [remote server](REMOTE_SERVER.md) and choose it with `anchi server <name>` or in the
-desktop app's **Settings → Machines**, then prepare that machine the same way.
+turn on [task sandboxes](HOST_PLACEMENT.md#agents-in-task-sandboxes).
 
 ### Guided setup in the desktop app
 
-Open **Anchi** and follow **Getting started** to choose a machine, prepare its environment and
-connect a runtime. On this computer, **Settings → Security & recovery** shows the card **This
-computer, no secure room** with **Enable** and **Disable** for your own `claude` and `codex`
-sessions ([Host placement](HOST_PLACEMENT.md)). On a remote server, review a starter agent, then
-select an agent in **Team** and send a task. Click a task to open its conversation and results.
-Use **Agent builder** to create more agents; **Settings** configures each machine's runtimes,
-connectors, services and skills. See [Desktop app](DESKTOP.md) for the full guide.
+Open **Anchi** and follow **Getting started** to prepare Anchi and connect a
+runtime. **Settings → Sandboxes** says where tasks run and whether each place is ready. The card
+**Anchi’s services** under **Security & recovery** has **Enable for my sessions**, for your own
+`claude` and `codex` sessions ([Host placement](HOST_PLACEMENT.md)). Click a task to open its
+conversation and results. Use **New agent** to create more agents. See [Desktop
+app](DESKTOP.md) for the full guide.
 
 ### Guided setup in the TUI
 

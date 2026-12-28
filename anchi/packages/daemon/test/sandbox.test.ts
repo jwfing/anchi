@@ -18,6 +18,7 @@ import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parse as parseYaml } from 'yaml';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CellSession } from '../src/cell.ts';
 import { collect, feed, Guest, GuestError, type GuestTransport } from '../src/guest.ts';
@@ -30,7 +31,12 @@ import {
   sandboxEnvironment,
   SbxBackend,
 } from '../src/sandbox.ts';
-import { hostRegistrar, SandboxCells, sandboxSettings } from '../src/sandbox-cells.ts';
+import { hostRegistrar, SandboxCells } from '../src/sandbox-cells.ts';
+import {
+  sandboxSettings,
+  sandboxSettingsInfo,
+  writeSandboxSettings,
+} from '../src/sandbox-settings.ts';
 import { InstaboxBackend } from '../src/sandbox-instabox.ts';
 import { downloadParts, sandboxTools, ToolCache } from '../src/sandbox-tools.ts';
 
@@ -709,6 +715,91 @@ it('reads the sandboxes setting, and refuses one it does not know', () => {
   });
   for (const bad of ['docker', { agents: {} }, { default: 'sbx', agents: { a: 'x' } }])
     expect(() => sandboxSettings(bad)).toThrow('sandboxes must be');
+});
+
+it('sends task agents to the cloud and keeps agents on this computer', () => {
+  const root = mkdtempSync(join(tmpdir(), 'places-'));
+  const cells = new SandboxCells({
+    paths: { root, state: root } as never,
+    settings: sandboxSettings({ cloud: 'instabox', taskAgents: 'remote' })!,
+    isRole: (id) => id !== 'lead',
+    registrar: {} as never,
+    place: (task) => (task === 'far' ? 'remote' : undefined),
+  });
+  // A role made later goes there too.
+  expect(['dev', 'my-own', 'lead'].map((id) => cells.defaultPlace(id))).toEqual([
+    'remote',
+    'remote',
+    'local',
+  ]);
+  // On, but by the conductor's choice only.
+  cells.configure(sandboxSettings({ cloud: 'instabox', taskAgents: 'local' })!);
+  expect(cells.places()).toEqual(['local', 'remote']);
+  expect([cells.defaultPlace('dev'), cells.backendOf('far', 'dev')]).toEqual(['local', 'instabox']);
+  // Turned off: nothing new is billed, whatever was chosen before.
+  cells.configure(sandboxSettings({ taskAgents: 'local' })!);
+  expect(cells.places()).toEqual(['local']);
+  expect(cells.backendOf('far', 'dev')).toBe('sbx');
+  for (const bad of [
+    { taskAgents: 'remote' },
+    { cloud: 'docker' },
+    { cloud: 'instabox', taskAgents: 'elsewhere' },
+    { cloud: 'instabox', agents: {} },
+  ])
+    expect(() => sandboxSettings(bad), JSON.stringify(bad)).toThrow('settings.yaml: sandboxes');
+});
+
+it('writes the sandboxes setting and leaves every other line of the file alone', () => {
+  const root = mkdtempSync(join(tmpdir(), 'settings-'));
+  const file = join(root, 'settings.yaml');
+  const layout = { root } as never;
+  const on = { cloud: 'instabox', taskAgents: 'remote' };
+  const line = 'sandboxes: { cloud: instabox, taskAgents: remote }\n';
+  writeSandboxSettings(layout, on);
+  expect(readFileSync(file, 'utf8')).toBe(line);
+  const old = 'sandboxes:\n  default: sbx\n  agents: # by id\n    dev: instabox\n';
+  for (const [before, after] of [
+    [`# mine\nmaxCells:   3\n${old}\n# more\nhighRisk: {disable: []}\n`, null],
+    [`maxCells: 3\n${old}`, `maxCells: 3\n${line}`],
+    ['sandboxes: sbx # local\nmaxCells: 3', `${line.trim()} # local\nmaxCells: 3`],
+    ['maxCells: 3', `maxCells: 3\n${line}`],
+    ['sandboxes:\nmaxCells: 3\n', `${line}maxCells: 3\n`],
+  ] as const) {
+    writeFileSync(file, before);
+    writeSandboxSettings(layout, on);
+    const now = readFileSync(file, 'utf8');
+    if (after) expect(now, before).toBe(after);
+    else {
+      expect(now).toContain('# mine\nmaxCells:   3\n');
+      expect(now).toContain('# more\nhighRisk: {disable: []}\n');
+    }
+    expect(sandboxSettings(parseYaml(now).sandboxes)).toEqual(sandboxSettings(on));
+  }
+  for (const [text, choice] of [
+    ['a: [', on],
+    ['- a\n', on],
+    ['maxCells: 3\n', { cloud: null, taskAgents: 'remote' }],
+    ['maxCells: 3\n', { cloud: 'docker', taskAgents: 'local' }],
+    ['maxCells: 3\n', { ...on, default: 'sbx' }],
+  ] as const) {
+    writeFileSync(file, text);
+    expect(() => writeSandboxSettings(layout, choice)).toThrow();
+    expect(readFileSync(file, 'utf8')).toBe(text);
+  }
+});
+
+it('says what the older forms of the setting mean', () => {
+  const info = (setting: unknown) => sandboxSettingsInfo(sandboxSettings(setting), ['a', 'b']);
+  expect(info(undefined)).toMatchObject({ on: false, cloud: null });
+  expect(info('sbx')).toMatchObject({ on: true, cloud: null, taskAgents: 'local' });
+  expect(info('instabox')).toMatchObject({ taskAgents: 'remote', agentsInCloud: true });
+  const agents = { a: 'instabox', b: 'instabox' };
+  expect(info({ default: 'sbx', agents })).toMatchObject({
+    cloud: 'instabox',
+    taskAgents: 'remote',
+    exceptions: ['a', 'b'],
+  });
+  expect(info({ default: 'sbx', agents: { a: 'instabox' } }).taskAgents).toBeNull();
 });
 
 it('runs a task in the place chosen for it, if the settings name that place', () => {

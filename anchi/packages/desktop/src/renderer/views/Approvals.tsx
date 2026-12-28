@@ -2,7 +2,6 @@ import { sanitize, sanitizeLine } from '@anchi/core/sanitize';
 import type { Approval } from '@anchi/protocol';
 import { useEffect, useState } from 'react';
 import { useApp } from '../App.tsx';
-import type { Call } from '../api.ts';
 import { clock, secondsLeft } from '../format.ts';
 import { Icon } from '../ui.tsx';
 
@@ -18,32 +17,16 @@ function useNow(): number {
 
 /**
  * A held write, drawn by the app from the daemon's record under a band agent text cannot draw:
- * what is asked, by whom and why, and the full summary, before the two buttons. `call` binds the
- * decision to the machine that holds the write when the card is shown outside that machine's view.
+ * what is asked, by whom and why, and the full summary, before the two buttons.
  */
-export function ApprovalCard({
-  approval: a,
-  full,
-  call: bound,
-  machine,
-}: {
-  approval: Approval;
-  full?: boolean;
-  call?: Call;
-  /** Named in the band when several machines are connected. */
-  machine?: string;
-}) {
-  const app = useApp();
-  const call = bound ?? app.call;
+export function ApprovalCard({ approval: a, full }: { approval: Approval; full?: boolean }) {
+  const { act, call } = useApp();
   const now = useNow();
   const [deciding, setDeciding] = useState(false);
   const left = secondsLeft(a.createdAt, a.timeout, now);
   const decide = async (allow: boolean) => {
     setDeciding(true);
-    await app.act(
-      () => call('approvals.decide', { id: a.id, allow }),
-      allow ? 'approved' : 'denied',
-    );
+    await act(() => call('approvals.decide', { id: a.id, allow }), allow ? 'approved' : 'denied');
     setDeciding(false);
   };
   return (
@@ -54,7 +37,6 @@ export function ApprovalCard({
       <div className="approval-band">
         <Icon name="shield" size={14} />
         <span className="approval-band-title">Anchi · needs your approval</span>
-        {machine && <span className="approval-machine">on {sanitizeLine(machine)}</span>}
         <span className="approval-left">refused automatically in {clock(left)}</span>
       </div>
       <div className="approval-body">

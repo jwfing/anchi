@@ -24,12 +24,11 @@ const TABS: { id: Tab; label: string }[] = [
 /**
  * What the one message box does. A task whose turn has ended is continued in its own session;
  * a new task is a deliberate choice, because it starts a new session that knows nothing of this
- * one. A running turn takes no reply, and a task watched through its parent takes none here.
+ * one. A running turn takes no reply.
  */
-export type ComposerMode = 'new' | 'continue' | 'wait' | 'observed';
+export type ComposerMode = 'new' | 'continue' | 'wait';
 export function composerMode(task: TaskRow | undefined, fresh: boolean): ComposerMode {
   if (!task || fresh) return 'new';
-  if (task.peer?.kind === 'mirror' && task.peer.observed) return 'observed';
   return task.status === 'running' || task.status === 'queued' ? 'wait' : 'continue';
 }
 
@@ -91,7 +90,7 @@ const started = (task: TaskRow) =>
   task.trigger === 'user' ? 'started by you' : `started by ${sanitizeLine(task.trigger)}`;
 
 export function AgentView({ agentId, taskId }: { agentId: string; taskId?: string }) {
-  const { model, act, server, call, setView } = useApp();
+  const { model, act, call, setView } = useApp();
   const found = model.agents.find((a) => a.id === agentId);
   const tasks = agentTasks(model, agentId);
   const [tab, setTab] = useState<Tab>('chat');
@@ -125,18 +124,11 @@ export function AgentView({ agentId, taskId }: { agentId: string; taskId?: strin
     >
       <main className="main">
         <div className="main-head">
-          <Avatar id={agent.peer?.agent ?? agent.id} size={36} />
+          <Avatar id={agent.id} size={36} />
           <div className="col grow min0 gap-xs">
             <span className="row min0">
               <span className="title ellipsis">{name}</span>
-              {name !== `@${agent.peer?.agent ?? agent.id}` && (
-                <span className="small muted head-id">@{agent.peer?.agent ?? agent.id}</span>
-              )}
-              {(agent.peer || agent.execution) && (
-                <span className="tag tag-off server-tag" title="The machine this agent runs on">
-                  on {sanitizeLine(agent.peer?.machine ?? agent.execution?.server ?? server.label)}
-                </span>
-              )}
+              {name !== `@${agent.id}` && <span className="small muted head-id">@{agent.id}</span>}
             </span>
             <span className="chips">
               {(found ? reachChips(found) : []).map((c) => (
@@ -199,15 +191,7 @@ export function AgentView({ agentId, taskId }: { agentId: string; taskId?: strin
         )}
 
         {tab !== 'chat' && !agent.role ? (
-          agent.peer ? (
-            <div className="pad">
-              AI account, connections, skills and teammates belong to{' '}
-              {sanitizeLine(agent.peer.machine)}. Open that machine in Settings to edit this agent.
-              Task history here contains work submitted through {sanitizeLine(server.label)}.
-            </div>
-          ) : (
-            <AgentSettingsView agentId={agent.id} part={tab} />
-          )
+          <AgentSettingsView agentId={agent.id} part={tab} />
         ) : history ? (
           <History
             agentId={agentId}
@@ -224,7 +208,7 @@ export function AgentView({ agentId, taskId }: { agentId: string; taskId?: strin
                 <Thread key={task.id} task={task} onRecord={() => setRecord(!record)} />
               ) : (
                 <div className="thread-empty">
-                  <Avatar id={agent.peer?.agent ?? agent.id} size={48} />
+                  <Avatar id={agent.id} size={48} />
                   <span className="strong">
                     {agent.role
                       ? `${name} is a role`
@@ -253,13 +237,11 @@ export function AgentView({ agentId, taskId }: { agentId: string; taskId?: strin
                 placeholder={
                   mode === 'wait'
                     ? 'Wait for this turn to end to reply'
-                    : mode === 'observed'
-                      ? 'Reply from the machine that started this task'
-                      : mode === 'continue'
-                        ? `Reply to ${name}…`
-                        : `Give ${name} a new task…`
+                    : mode === 'continue'
+                      ? `Reply to ${name}…`
+                      : `Give ${name} a new task…`
                 }
-                disabled={!!agent.error || mode === 'wait' || mode === 'observed'}
+                disabled={!!agent.error || mode === 'wait'}
                 onSend={async (text) => {
                   if (mode === 'continue' && task) {
                     return act(() => call('tasks.send', { taskId: task.id, text }));
@@ -293,9 +275,7 @@ export function AgentView({ agentId, taskId }: { agentId: string; taskId?: strin
                 <span className="grow" />
                 <span className="small muted row gap-xs">
                   <Icon name="lock" size={12} />
-                  {agent.peer
-                    ? `Runs on ${sanitizeLine(agent.peer.machine)}`
-                    : `Runs in ${onHost(model.setup) ? 'its own sandbox' : 'a sealed cell'}. Your passwords and tokens never enter it.`}
+                  {`Runs in ${onHost(model.setup) ? 'its own sandbox' : 'a sealed cell'}. Your passwords and tokens never enter it.`}
                 </span>
               </div>
             </div>
@@ -360,7 +340,7 @@ function TaskBar({ task, sandbox }: { task: TaskRow; sandbox: TaskSandbox | null
         {sandbox && (
           <>
             <span className="tag tag-off">
-              {sandbox.place === 'remote' ? 'Remote sandbox' : 'Sandbox on this computer'}
+              {sandbox.place === 'remote' ? 'Cloud sandbox' : 'Sandbox on this computer'}
             </span>
             <span className="tag tag-off">
               {sandbox.keepsFiles ? 'Files kept' : 'Files deleted with the sandbox'}
@@ -413,7 +393,6 @@ function FamilyRow({
       <Avatar id={task.agentId} size={22} />
       <span className="strong">@{sanitizeLine(task.agentId)}</span>
       <span className="muted ellipsis grow">{sanitizeLine(task.title)}</span>
-      {task.execution && <span className="muted">{sanitizeLine(task.execution.server)}</span>}
       <StatusPill status={task.status} waiting={model.approvals.some((a) => a.task === task.id)} />
     </button>
   );
@@ -433,7 +412,6 @@ function Thread({ task, onRecord }: { task: TaskRow; onRecord: () => void }) {
   useEffect(() => {
     end.current?.scrollIntoView({ block: 'end' });
   }, [items.length, approvals.length]);
-  const observed = task.peer?.kind === 'mirror' && task.peer.observed;
   const known = model.agents.some((a) => a.id === task.agentId);
   const parent = task.parentId ? model.tasks[task.parentId] : undefined;
   const elapsed = task.startedAt ? (task.finishedAt ?? Date.now()) - task.startedAt : 0;
@@ -480,14 +458,7 @@ function Thread({ task, onRecord }: { task: TaskRow; onRecord: () => void }) {
           </div>
         ),
       )}
-      {!items.length &&
-        (observed ? (
-          <span className="small muted">
-            Open the machine that runs this task for its full transcript.
-          </span>
-        ) : (
-          !task.result && <span className="small muted">Loading…</span>
-        ))}
+      {!items.length && !task.result && <span className="small muted">Loading…</span>}
       {!items.some((i) => i.kind === 'message') && !active && task.result && (
         <div className="thread-message">
           <Markdown text={sanitize(task.result.slice(0, 20_000))} />
@@ -508,20 +479,18 @@ function Thread({ task, onRecord }: { task: TaskRow; onRecord: () => void }) {
           ) : (
             'Working…'
           )}
-          {!observed && (
-            <button
-              type="button"
-              className="link small"
-              onClick={() =>
-                void act(() => call('tasks.cancel', { taskId: task.id }), 'cancellation requested')
-              }
-            >
-              Cancel
-            </button>
-          )}
+          <button
+            type="button"
+            className="link small"
+            onClick={() =>
+              void act(() => call('tasks.cancel', { taskId: task.id }), 'cancellation requested')
+            }
+          >
+            Cancel
+          </button>
         </div>
       )}
-      {!observed && known && (task.status === 'failed' || task.status === 'cancelled') && (
+      {known && (task.status === 'failed' || task.status === 'cancelled') && (
         <div className="thread-recover">
           <span className="small">
             This task {task.status === 'failed' ? 'failed' : 'was cancelled'}.
@@ -611,7 +580,7 @@ function History({
   const [filter, setFilter] = useState<HistoryFilter>('all');
   const [text, setText] = useState('');
   const [selected, setSelected] = useState(chosen);
-  // The window holds the newest tasks; words also search the older ones on the machine.
+  // The window holds the newest tasks; words also search the older ones in the daemon.
   useEffect(() => {
     const words = text.trim();
     if (words.length < 2) return;

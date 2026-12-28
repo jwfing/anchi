@@ -45,6 +45,8 @@ Commands:
                                    cell
   roles                            Roles conductors make task agents from:
                                    shipped ones and those in ~/.anchi/roles
+  sandboxes                        Where tasks run: Docker Sandboxes on this
+                                   computer, and a cloud provider if chosen
   workflow                         Workflows of agents, from ~/.anchi/workflows,
                                    and their runs
   skills                           Skills agents can use
@@ -255,6 +257,30 @@ Credential-invariant scan of a task's live cell
 Usage: anchi roles [options]
 
 Roles conductors make task agents from: shipped ones and those in ~/.anchi/roles
+```
+
+### `anchi sandboxes`
+
+```text
+Usage: anchi sandboxes [options] [command]
+
+Where tasks run: Docker Sandboxes on this computer, and a cloud provider if
+chosen
+
+Commands:
+  set [options]  Choose the cloud provider and where task agents run by default
+```
+
+#### `anchi sandboxes set`
+
+```text
+Usage: anchi sandboxes set [options]
+
+Choose the cloud provider and where task agents run by default
+
+Options:
+  --cloud <provider>     instabox (billed to your account there) or off
+  --task-agents <place>  local or remote
 ```
 
 ### `anchi workflow`

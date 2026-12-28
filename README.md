@@ -64,9 +64,8 @@ pin a version. Model usage consumes your subscription quota or API credit.
 
 On this computer, **Prepare** starts Anchi's services and unlocks the vault, and `anchi host
 enable` (or the card under **Settings**) writes the sandbox and proxy settings of Claude Code and
-Codex after a confirmation; `anchi host disable` restores them. For a server, add it under
-**Settings → Machines** (or `scripts/remote.sh`), prepare it, select an agent in **Team** and send
-a first task, such as "Explain what tools you have access to. Do not change anything." If a task
+Codex after a confirmation; `anchi host disable` restores them. Turn on task
+sandboxes under **Settings → Sandboxes**, make an agent with **New agent** and send a first task, such as "Explain what tools you have access to. Do not change anything." If a task
 fails, see [first-task troubleshooting and CLI examples](docs/FIRST_TASK.md).
 
 ## How access works

@@ -18,9 +18,9 @@ export function vaultLocked(s: SetupStatus): boolean {
 }
 
 /**
- * Says when a machine's VM exists but agents cannot run in it: it is stopped (a stopped VM
+ * Says when the VM exists but agents cannot run in it: it is stopped (a stopped VM
  * cannot say what is installed in it, so `installed` is not asked), or its parts were installed
- * by another version of Anchi. A machine that was never set up is neither.
+ * by another version of Anchi. One that was never set up is neither.
  */
 export function roomDown(s: SetupStatus): 'stopped' | 'outdated' | undefined {
   if (s.vm === 'stopped') return 'stopped';

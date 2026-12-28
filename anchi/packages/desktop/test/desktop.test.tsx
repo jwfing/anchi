@@ -13,14 +13,7 @@ import type {
 } from '@anchi/protocol';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import {
-  checkCall,
-  DESKTOP_METHODS,
-  externalUrl,
-  forgetQuestion,
-  guardedCall,
-  teamRemainder,
-} from '../src/main/bridge.ts';
+import { checkCall, DESKTOP_METHODS, externalUrl, guardedCall } from '../src/main/bridge.ts';
 import { mergePath, parseShellPath } from '../src/main/env.ts';
 import { switchLoginStartup } from '../src/main/startup.ts';
 import { type AppContext, Ctx } from '../src/renderer/App.tsx';
@@ -49,14 +42,13 @@ import { ApprovalCard } from '../src/renderer/views/Approvals.tsx';
 import { TEMPLATES } from '../src/renderer/views/Builder.tsx';
 import {
   codexLoginHelp,
-  ProbeNote,
   Runtimes,
   disconnectable,
   SecretForm,
   Services,
-  SandboxPlaces,
-  ServerCard,
+  About,
 } from '../src/renderer/views/Settings.tsx';
+import { SandboxPlaces } from '../src/renderer/views/Sandboxes.tsx';
 import {
   onboarded,
   sandboxesReady,
@@ -89,10 +81,6 @@ describe('bridge', () => {
   });
   it('allows the explicit deletion and reset flows while blocking single setup steps and shutdown', () => {
     expect(checkCall('tasks.create', { agentId: 'dev', text: 'x' }).method).toBe('tasks.create');
-    expect(
-      checkCall('team.preview', { agentId: 'dev', execution: { server: 'cloud', agent: 'coder' } })
-        .method,
-    ).toBe('team.preview');
     expect(checkCall('approvals.decide', { id: 'a', allow: false }).method).toBe(
       'approvals.decide',
     );
@@ -103,6 +91,7 @@ describe('bridge', () => {
     expect(checkCall('services.xClient', { clientId: 'x' }).method).toBe('services.xClient');
     for (const method of [
       'daemon.shutdown',
+      'team.preview',
       'team.run',
       'team.reply',
       'team.cancel',
@@ -328,30 +317,43 @@ describe('bridge', () => {
     expect(ran).toHaveLength(2);
   });
 
-  it('says what a team keeps of a machine that is forgotten', () => {
-    const node = (n: string, label: string) => ({ node: n, label, online: false });
-    const directory = {
-      self: 'aaa',
-      configured: true,
-      nodes: [node('aaa', 'local'), node('bbb', 'newuser'), node('ccc', 'dora\u001b[31m')],
-    } as never;
-    const forget = forgetQuestion({ name: 'box', target: 'ssh:dev@box' }, directory);
-    expect(forget.message).toBe('Forget box?');
-    expect(forget.detail).toContain('nothing there is deleted');
-    expect(forget.detail).toContain('box is in a team with newuser, dora.');
-    expect(forget.detail).toContain('does not take it out of that team');
-    expect(forget.detail).toContain('revoke it first');
-    expect(forget.detail).not.toContain('\u001b');
-    // No team, a team of one, or a machine that could not be asked: nothing to add.
-    for (const none of [undefined, { self: 'aaa', nodes: [node('aaa', 'local')] }, { vm: 'x' }]) {
-      expect(teamRemainder(none as never, 'box')).toBe('');
-      expect(
-        forgetQuestion({ name: 'box', target: 'ssh:box' }, none as never).detail,
-      ).not.toContain('team');
-    }
-    expect(
-      teamRemainder({ self: 'aaa', nodes: [node('bbb', 'newuser')] } as never, 'It'),
-    ).toContain('that machine goes on listing its agents');
+  it('asks before cloud sandboxes, which cost money, and before sandboxes copy the logins', async () => {
+    const now = { on: true, cloud: null, taskAgents: 'local', exceptions: [] as string[] };
+    const save = async (params: object, state: object = now, answer = true) => {
+      const sent: string[] = [];
+      const asked: { message: string; detail: string }[] = [];
+      const read = async (method: string) => {
+        sent.push(method);
+        return method === 'sandboxes.settings' ? state : null;
+      };
+      await guardedCall('sandboxes.update', params, read, async (q) => {
+        asked.push(q);
+        return answer;
+      }).catch((err: Error) => sent.push(err.message));
+      return { sent, asked };
+    };
+    const cloud = { cloud: 'instabox', taskAgents: 'local' };
+    const on = await save(cloud);
+    expect(on.asked[0]!.message).toBe('Turn on cloud sandboxes at instabox?');
+    expect(on.asked[0]!.detail).toContain('billed to your account');
+    expect(on.sent).toEqual(['sandboxes.settings', 'sandboxes.update']);
+    expect((await save(cloud, now, false)).sent).toEqual(['sandboxes.settings', 'cancelled']);
+    // Between places that are on already, and turning the cloud off, nothing is asked.
+    const both = { ...now, cloud: 'instabox' };
+    expect((await save({ ...cloud, taskAgents: 'remote' }, both)).asked).toEqual([]);
+    expect((await save({ cloud: null, taskAgents: 'local' }, both)).asked).toEqual([]);
+    const first = await save({ cloud: null, taskAgents: 'local' }, { ...now, on: false });
+    expect(first.asked[0]!.detail).toContain('copies your Claude Code and Codex logins');
+    const older = await save(cloud, { ...both, exceptions: ['dev'], agentsInCloud: true });
+    expect(older.asked[0]!.message).toBe('Change where tasks run?');
+    expect(older.asked[0]!.detail).toContain('@dev');
+    expect(older.asked[0]!.detail).toContain('run on this computer from now on');
+    for (const bad of [
+      { cloud: 'other', taskAgents: 'local' },
+      { cloud: null },
+      { ...cloud, default: 'sbx' },
+    ])
+      expect(() => checkCall('sandboxes.update', bad), JSON.stringify(bad)).toThrow(/where tasks/);
   });
 
   it('takes only plain objects as parameters', () => {
@@ -626,12 +628,9 @@ describe('agent conversation', () => {
     expect(composerMode(undefined, false), 'no task yet').toBe('new');
   });
 
-  it('takes no reply while a turn runs, nor for a task only watched through its parent', () => {
+  it('takes no reply while a turn runs', () => {
     expect(composerMode(task({ status: 'running' }), false)).toBe('wait');
     expect(composerMode(task({ status: 'queued' }), false)).toBe('wait');
-    expect(
-      composerMode(task({ peer: { kind: 'mirror', observed: true } as TaskRow['peer'] }), false),
-    ).toBe('observed');
   });
 
   it('shows the chosen task while it exists, else the newest', () => {
@@ -686,7 +685,7 @@ describe('agent conversation', () => {
                 agents: [{ ...role, id: 'dev', name: 'dev', maxTasks: 3, file: '', ...agent }],
                 tasks: Object.fromEntries(tasks.map((t) => [t.id, t])),
               },
-              server: { name: 'local', label: 'local', status: 'connected' },
+              server: { status: 'connected' },
               loadEvents: () => undefined,
             } as unknown as AppContext
           }
@@ -725,7 +724,7 @@ describe('agent conversation', () => {
         value={
           {
             model: { ...model, agents: [agent] },
-            server: { name: 'local', label: 'local', status: 'connected' },
+            server: { status: 'connected' },
             loadEvents: () => undefined,
           } as unknown as AppContext
         }
@@ -742,7 +741,7 @@ describe('agent conversation', () => {
         value={
           {
             model,
-            server: { name: 'local', label: 'local', status: 'connected' },
+            server: { status: 'connected' },
             loadEvents: () => undefined,
           } as unknown as AppContext
         }
@@ -922,7 +921,7 @@ describe('settings', () => {
       claude: { runtime: 'claude-code', connected: false, kind: null },
       hermes: { runtime: 'hermes', connected: false, baseUrl: null, model: null },
     } as unknown as SetupStatus;
-    const out = html(<Runtimes status={status} server="local" onChange={() => undefined} />);
+    const out = html(<Runtimes status={status} onChange={() => undefined} />);
     expect(out.match(/>Connected</g)).toHaveLength(1);
     expect(out.match(/>Not set up</g)).toHaveLength(2);
     expect(out.match(/>Set up</g)).toHaveLength(1);
@@ -937,7 +936,6 @@ describe('settings', () => {
     const fresh = html(
       <Runtimes
         status={{ ...status, codex: { ...status.codex!, connected: false } } as SetupStatus}
-        server="instabox:anchi-dora"
         onChange={() => undefined}
       />,
     );
@@ -987,10 +985,9 @@ describe('settings', () => {
     } as unknown as SetupStatus;
     const out = html(<Services status={status} onChange={() => undefined} />);
     expect(out.match(/class="connector-group"/g)).toHaveLength(2);
-    expect(out).toContain('Gmail: for agents on a remote server only.');
+    expect(out).toContain('Gmail: not available to agents in task sandboxes yet.');
     expect(out).not.toContain('>Sign in<');
-    const accounts = (s: SetupStatus) =>
-      html(<Runtimes status={s} server="local" onChange={() => undefined} />);
+    const accounts = (s: SetupStatus) => html(<Runtimes status={s} onChange={() => undefined} />);
     expect(accounts(status)).not.toContain('Hermes');
     expect(
       accounts({ ...status, hermes: { connected: true } } as unknown as SetupStatus),
@@ -1009,12 +1006,13 @@ describe('settings', () => {
         problem: 'sign in: `instabox login`',
       },
     ];
-    const out = html(<SandboxPlaces places={places} />);
+    const out = html(<SandboxPlaces places={places} onTurnOn={() => undefined} />);
     expect(out).toContain('>Ready<');
     expect(out).toContain('>Not ready<');
     expect(out).toContain('sign in: `instabox login`');
-    expect(out).toContain('@dev');
-    expect(html(<SandboxPlaces places={[]} />)).toContain('sandboxes: sbx');
+    expect(html(<SandboxPlaces places={[]} onTurnOn={() => undefined} />)).toContain(
+      '>Turn on sandboxes<',
+    );
     expect(sandboxesReady(places)).toBe(true);
     expect(sandboxesReady([{ ...places[0]!, problem: 'x' }, places[1]!])).toBe(false);
     expect(sandboxesReady([])).toBe(false);
@@ -1026,8 +1024,8 @@ describe('settings', () => {
       html(<Schedules value={value as never} polls={polls} onChange={() => undefined} />);
     expect(out(true, [])).toContain('Add a check for new items');
     expect(out(false, [])).not.toContain('Add a check for new items');
-    expect(out(false)).toContain('This one does nothing here');
-    expect(out(true)).not.toContain('This one does nothing here');
+    expect(out(false)).toContain('This one does nothing.');
+    expect(out(true)).not.toContain('This one does nothing.');
   });
 
   it('disconnects each connected or pending Google account by name, else the service', () => {
@@ -1279,90 +1277,28 @@ describe('setup guides', () => {
   });
 });
 
-describe('servers', () => {
-  const note = (probe: Parameters<typeof ProbeNote>[0]['added']['probe']) =>
-    renderToStaticMarkup(
-      <ProbeNote
-        added={{ saved: { name: 'box', target: 'ssh:dev@box' }, probe }}
-        onUse={() => {}}
-      />,
-    );
-
-  it('offers initialization when a saved host has no Anchi yet, and offers a server that answers', () => {
-    expect(
-      note({ kind: 'bridge-missing', detail: 'x', hint: 'scripts/remote.sh ssh:dev@box' }),
-    ).toContain('Choose Initialize');
-    expect(note({ kind: 'ok' })).toContain('Use box');
-    expect(note({ kind: 'unreachable', detail: 'no route\u001b[31m' })).toContain('no route');
-    expect(note({ kind: 'unreachable', detail: 'no route\u001b[31m' })).not.toContain('\u001b');
-  });
-
-  it('keeps initialization available for saved machines and disables it while installing', () => {
-    for (const status of ['needs-setup', 'installing'] as const) {
-      const server = { name: 'instabox:dora', label: 'dora', status };
-      const ctx: AppContext = {
-        model: EMPTY_MODEL,
-        dispatch: () => {},
-        server,
-        connections: [server],
-        selectServer: () => {},
-        call: async () => {
-          throw new Error('unexpected RPC while rendering');
-        },
-        loadEvents: () => {},
-        act: async (fn) => fn(),
-        setView: () => {},
-        deleteAgent: () => {},
-      };
-      const out = renderToStaticMarkup(
-        <Ctx.Provider value={ctx}>
-          <ServerCard />
-        </Ctx.Provider>,
-      );
-      expect(out).toContain(status === 'installing' ? 'disabled="">Initializing…' : '>Initialize<');
-      expect(out).not.toContain('scripts/remote.sh');
-      expect(out).not.toContain('>Disconnect<');
-    }
-  });
-
+describe('about', () => {
   it('offers an upgrade only to a release install, and a note to a source checkout', () => {
-    const render = (server: ServerState) =>
+    const render = (over: Partial<ServerState>) =>
       renderToStaticMarkup(
         <Ctx.Provider
-          value={{
-            model: EMPTY_MODEL,
-            dispatch: () => {},
-            server,
-            connections: [server],
-            selectServer: () => {},
-            call: async () => {
-              throw new Error('unexpected RPC while rendering');
-            },
-            loadEvents: () => {},
-            act: async (fn) => fn(),
-            setView: () => {},
-            deleteAgent: () => {},
-          }}
+          value={
+            {
+              server: { status: 'connected', version: '0.4.3', install: 'release', ...over },
+            } as unknown as AppContext
+          }
         >
-          <ServerCard />
+          <About />
         </Ctx.Provider>,
       );
-    const dora: ServerState = {
-      name: 'instabox:dora',
-      label: 'dora',
-      status: 'connected',
-      version: '0.4.3',
-      install: 'release',
-    };
-    const behind = render({ ...dora, newer: '0.4.4' });
+    const behind = render({ newer: '0.4.4' });
     expect(behind).toContain('Anchi 0.4.3');
     expect(behind).toContain('>Upgrade to 0.4.4<');
-    expect(render(dora)).not.toContain('Upgrade to');
-    const source = render({ ...dora, install: 'source', newer: '0.4.4' });
+    expect(render({})).not.toContain('Upgrade to');
+    const source = render({ install: 'source', newer: '0.4.4' });
     expect(source).not.toContain('Upgrade to');
-    expect(source).toContain('scripts/remote.sh instabox:dora');
-    const running = render({ ...dora, upgrading: true });
-    expect(running).toContain('disabled="">Upgrading…');
+    expect(source).toContain('git pull');
+    expect(render({ upgrading: true })).toContain('disabled="">Upgrading…');
   });
 });
 
@@ -1420,7 +1356,7 @@ describe('getting started', () => {
     ).toBe(false);
   });
 
-  it('remembers the guide per server, so switching to a new server opens it again', () => {
+  it('remembers that the guide was finished', () => {
     const store = new Map<string, string>();
     const saved = globalThis.localStorage;
     globalThis.localStorage = {
@@ -1428,23 +1364,19 @@ describe('getting started', () => {
       setItem: (k: string, v: string) => void store.set(k, v),
     } as Storage;
     try {
-      setOnboarded('local');
-      expect(onboarded('local')).toBe(true);
-      expect(onboarded('instabox:anchi-newuser')).toBe(false);
+      expect(onboarded()).toBe(false);
+      setOnboarded();
+      expect(onboarded()).toBe(true);
     } finally {
       globalThis.localStorage = saved;
     }
   });
 
-  it('says where to sign in to Codex when the server has no login', () => {
-    expect(codexLoginHelp('HOST_LOGIN_MISSING', 'instabox:anchi-newuser')).toBe(
-      'anchi-newuser has no Codex login yet. Run instabox ssh anchi-newuser, then codex login --device-auth there, then Set up again.',
-    );
-    expect(codexLoginHelp('HOST_LOGIN_EXPIRED', 'ssh:dev@box')).toContain('Run ssh dev@box,');
-    expect(codexLoginHelp('HOST_LOGIN_MISSING', 'local')).toBe(
+  it('says where to sign in to Codex when there is no login', () => {
+    expect(codexLoginHelp('HOST_LOGIN_MISSING')).toBe(
       'This computer has no Codex login yet. Run codex login, then Set up again.',
     );
-    expect(codexLoginHelp('GUEST_UNAVAILABLE', 'local')).toBeUndefined();
+    expect(codexLoginHelp('GUEST_UNAVAILABLE')).toBeUndefined();
   });
 
   it('maps where the daemon says the user is to the guide stage', () => {
@@ -1608,7 +1540,7 @@ describe('approval choices', () => {
     expect(sent).toEqual(['builder.proposal', 'agents.settings']);
   });
 
-  it('shows recipients excluding self and explains when the remote daemon needs updating', () => {
+  it('shows recipients excluding self and explains when the daemon needs updating', () => {
     const props = {
       agentId: 'lead',
       agents: ['lead', 'dev', 'reviewer'],
@@ -1621,7 +1553,7 @@ describe('approval choices', () => {
     expect(html.match(/checked=""/g)).toHaveLength(2);
     expect(html).toContain('unavailable team member');
     const old = renderToStaticMarkup(<DelegationChoices {...props} value={undefined} />);
-    expect(old).toContain('Update this machine');
+    expect(old).toContain('Update Anchi');
     expect(old).not.toContain('checkbox');
   });
 
@@ -1761,49 +1693,4 @@ describe('approval choices', () => {
     await guardedCall('agents.update', update([]), recorder().read, ask);
     expect(asked).toHaveLength(1);
   });
-});
-
-it('requires native confirmation before trusting a peer or opening its listener', async () => {
-  const sent: string[] = [];
-  const read = async (method: string) => {
-    sent.push(method);
-    return null;
-  };
-  const config = {
-    label: 'local',
-    listen: '127.0.0.1',
-    port: 9847,
-    address: 'tls://127.0.0.1:9847',
-  };
-  await expect(
-    guardedCall('peers.configure', config, read, async (q) => {
-      expect(q.detail).toContain('127.0.0.1:9847');
-      return false;
-    }),
-  ).rejects.toThrow('cancelled');
-  await expect(
-    guardedCall(
-      'peers.admit',
-      {
-        record: {
-          node: 'a'.repeat(32),
-          label: 'newuser',
-          address: config.address,
-          certificate: 'public certificate',
-          revision: 1,
-          agents: [],
-          signature: 'signature',
-        },
-      },
-      read,
-      async (q) => {
-        expect(q.detail).toContain('introduce or revoke');
-        return false;
-      },
-    ),
-  ).rejects.toThrow('cancelled');
-  expect(sent).toEqual([]);
-  expect(() =>
-    checkCall('peers.configure', { ...config, address: 'https://example.com' }),
-  ).toThrow();
 });

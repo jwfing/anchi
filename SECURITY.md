@@ -13,21 +13,13 @@ This is a development project. It has not completed a security audit and is not 
 - Read content may enter agent context and cloud models. Credential isolation must not be described as keeping sensitive content on the host.
 - Clients strip control characters and escape sequences from agent text. Security decisions (builder proposals, agent settings changes, agent deletion, approvals, setup steps, secret input) use full-screen dialogs drawn by Anchi that agent output cannot reproduce; the TUI's Approvals view decides held writes the same way, in a pane that draws no agent transcript, and the desktop app draws each held write as a card under a band agent text cannot produce, in the task's conversation and in its Needs you inbox. Agent files change only after such a dialog shows the diff, or by your own edits.
 
-The desktop can hold several owner-authenticated daemon connections at once. Every call,
-notification and cached record is scoped to a machine; daemon-local ids are never resolved
-against whichever machine happens to be selected later. Unknown and disconnected targets
-are refused. Native confirmation dialogs identify the machine and pin the connection that
-was reviewed; a disconnect, reconnect or removal during the dialog refuses submission.
-Switching machines clears credential forms. Vaults and runtime logins remain on their machines;
-showing their agents together does not grant new delegation or copy credentials.
+The desktop holds one connection, to the daemon's socket on this computer. Native confirmation
+dialogs pin the connection that was reviewed; when it is replaced during the dialog, submission is
+refused.
 
-Before a remote daemon exists, the desktop can initialize a saved Linux server through SSH.
-A native dialog names the saved alias and target; cancellation or a changed machine refuses
-installation. Only bundled public setup resources cross SSH. The installer downloads the app's
-matching release with its SHA-256 check, uses passwordless sudo for the bridge and systemd
-configuration, and sends no host credentials. SSH authentication failures do not trigger an
-installation. This first-time path refuses configured servers with a missing bridge, except
-an interrupted initialization of the same version before guest services were installed.
+Turning on a cloud sandbox provider is confirmed in a native dialog, as it is billed to the user's
+account; so is turning task sandboxes on for the first time, which copies the Claude Code and Codex
+logins of this computer into the vault.
 
 Desktop agent deletion requires the exact agent id and a native confirmation on the owning
 machine's pinned connection. The main process reads the deletion preview itself and checks it

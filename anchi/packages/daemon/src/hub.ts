@@ -38,7 +38,7 @@ import { instructions, WORKDIR } from './prompt.ts';
 import type { Store } from './store.ts';
 import type { TeamCoordinator } from './team-coordinator.ts';
 import type { TeamWorker } from './team.ts';
-import type { SandboxPlace } from './sandbox-cells.ts';
+import type { SandboxPlace } from './sandbox-settings.ts';
 import { handIn, type TaskStep } from './workflows.ts';
 
 /** An agent as a task runs it: a workflow's step replaces what its file grants. */
@@ -693,7 +693,7 @@ export class Hub extends EventEmitter<HubEvents> {
     if (asked && !places.includes(asked))
       throw new Error(
         `task agents run only ${places.join(' or ')} here; the user can turn on another place ` +
-          'with `sandboxes` in settings.yaml',
+          'under Settings → Sandboxes',
       );
     return asked ?? files.defaultPlace(role);
   }

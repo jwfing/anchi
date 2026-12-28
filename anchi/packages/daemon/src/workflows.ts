@@ -17,7 +17,7 @@ import {
   type WorkflowVars,
 } from '@anchi/core';
 import type { TaskRow, WorkflowInfo, WorkflowRun } from '@anchi/protocol';
-import type { SandboxPlace } from './sandbox-cells.ts';
+import type { SandboxPlace } from './sandbox-settings.ts';
 import type { Store } from './store.ts';
 
 /** What a workflow's step gives its task, in place of what the agent's file grants. */

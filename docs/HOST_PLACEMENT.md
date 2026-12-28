@@ -74,27 +74,32 @@ Only the hosts of connectors you connected are terminated and inspected (`api.gi
 
 ## Agents in task sandboxes
 
-With `sandboxes` in `~/.anchi/settings.yaml`, agents run from your computer too, each task in a sandbox made for it and removed after it:
+Agents run from your computer too, each task in a sandbox made for it and removed after it. Turn it on in the desktop app under **Settings → Sandboxes**, or with the CLI:
 
-```yaml
-sandboxes: sbx # or instabox
+```bash
+anchi sandboxes set --cloud off                             # this computer only
+anchi sandboxes set --cloud instabox --task-agents remote   # task agents in the cloud
+anchi sandboxes                                             # what is set, and whether each place is ready
 ```
+
+Both write `sandboxes` in `~/.anchi/settings.yaml`, which you can also edit:
 
 ```yaml
 sandboxes:
-  default: sbx
-  agents:
-    reviewer: instabox # an exception, by agent or role id
+  cloud: instabox # the cloud provider; leave it out for none
+  taskAgents: remote # or local, the default
 ```
 
-This is where tasks run when nobody chooses. A conductor may choose for each task agent it makes from a [role](ROLES.md): `place: local` (`sbx`) or `remote` (`instabox`). It can choose only what this setting names, so with `sandboxes: sbx` nothing runs, or is billed, elsewhere.
+Your own agents, a conductor for example, always run on this computer. `taskAgents` is where task agents made from [roles](ROLES.md) run when nobody chooses; their conductor may choose for each, `place: local` or `remote`. Without `cloud` nothing runs, or is billed, elsewhere. One provider can be on at a time.
 
-- `sbx`: a microVM on this computer ([Docker Sandboxes](https://docs.docker.com/sandboxes/)), with a Docker Engine of its own. Sign in with `sbx login`, run `sbx settings set ssh.agentForwardingEnabled false` and `sbx daemon restart`; Anchi starts no sandbox while SSH agent forwarding is on.
-- `instabox`: a cloud VM per task, billed to your instabox account, on a plan that allows turning the idle pause off. Sign in with `instabox login`. The agent runs in a container on it, without Docker.
+The older forms go on working: a backend for everything (`sandboxes: sbx` or `instabox`), or `default` with exceptions by agent or role id under `agents`. A change in the app or with the CLI replaces them.
+
+- On this computer, `sbx`: a microVM ([Docker Sandboxes](https://docs.docker.com/sandboxes/)), with a Docker Engine of its own. Sign in with `sbx login`, run `sbx settings set ssh.agentForwardingEnabled false` and `sbx daemon restart`; Anchi starts no sandbox while SSH agent forwarding is on.
+- In the cloud, `instabox`: a VM per task, billed to your instabox account, on a plan that allows turning the idle pause off. Sign in with `instabox login`. The agent runs in a container on it, without Docker.
 
   To let its agents fetch your private repositories at the VM's speed, store a read-only GitHub token as an instabox Secret: a [fine-grained token](https://github.com/settings/personal-access-tokens/new) with **Contents: Read-only** and only the repositories agents need, then `instabox secrets set ANCHI_GITHUB_READ --host github.com`. instabox keeps the token and adds it outside the VM. Agents with the `github` connector can fetch every repository this token can read. Without it, private repositories are fetched through this computer.
 
-Restart the daemon after changing the setting. Turning it on also imports your Claude Code and Codex logins into the vault, for the agents' own model calls (`claudeAutoImport: false` and `codexAutoImport: false` turn that off). A sandbox holds placeholders only, has no network, and reaches the proxy through a relay over the stdio of one command; its rules are those of a cell. An `sbx` sandbox's traffic all goes through this computer. So does an instabox sandbox's, with two exceptions, which the proxy here allows and audits one by one (`"route":"direct"`) but does not carry:
+A change holds for the sandboxes made from then on; one that exists stays where it is. Turned off by removing `sandboxes`, it takes effect when the daemon starts again. Turning it on also imports your Claude Code and Codex logins into the vault, for the agents' own model calls (`claudeAutoImport: false` and `codexAutoImport: false` turn that off). A sandbox holds placeholders only, has no network, and reaches the proxy through a relay over the stdio of one command; its rules are those of a cell. An `sbx` sandbox's traffic all goes through this computer. So does an instabox sandbox's, with two exceptions, which the proxy here allows and audits one by one (`"route":"direct"`) but does not carry:
 
 - HTTPS to a host no connector or runtime uses (npm, PyPI, public downloads), for an agent without an `egress` list. The audit log names the host, not the paths. Under an `egress` list it goes through this computer, which can check what is asked inside the connection.
 - `git clone` and `git fetch` from `github.com`. Pushes, and everything on `api.github.com`, come here.
