@@ -109,6 +109,8 @@ Skip for now leaves the guide until it is opened again.
 
 The agent list discovers agents on all connected machines without copying their profiles or granting new delegation permissions. Same-name agents remain separate. Offline machines keep their last known agent list for this desktop session, marked offline, under **Show all**.
 
+Each machine's own agents are always listed. The task agents that a conductor makes from [roles](ROLES.md) are listed by task, only while they work, under **Local tasks** or **Remote tasks** after where their sandbox runs, each with the agent and the job it belongs to; click one to open that task. Those that need you come first: a sandbox that could not be removed (red; a remote one is billed until it is gone, so it stays listed after its task has ended), then a write that waits for your approval. **Show all** also lists roles at rest, with their earlier tasks.
+
 A working agent's avatar has a small, pale green dot orbiting it every 2.8 seconds, with no
 ring or glow. Adjacent rows start at different positions to keep a busy team visually quiet.
 The dot stops when work finishes or the machine disconnects; waiting approvals, queued work

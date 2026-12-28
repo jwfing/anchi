@@ -83,6 +83,10 @@ export interface AgentSummary {
   peer?: { node: string; agent: string; machine: string; online: boolean };
   /** Task agents are made from it by a conductor; the user gives it no tasks. */
   role?: boolean;
+  /** Its tasks run in sandboxes on a remote machine instead of on the daemon's computer. */
+  remote?: boolean;
+  /** Its tasks that have ended but whose sandbox could not be removed yet; a remote one is billed. */
+  kept?: string[];
   execution?: Execution;
   id: string;
   name: string;

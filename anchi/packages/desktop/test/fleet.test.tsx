@@ -98,37 +98,116 @@ describe('all-machine desktop', () => {
         onBuilder={() => {}}
       />,
     );
-    expect(out).toContain('ACTIVE AGENTS · 1');
+    expect(out).toContain('AGENTS · 1');
     expect(out).toContain('@dev on local');
     expect(out).not.toContain('@dev on newuser');
     expect(out).toContain('Show all (2)');
     expect(out.match(/aria-current="true"/g)).toHaveLength(1);
   });
 
-  it('lists only agents with work under way, and the one that is open', () => {
-    const list = (model: Partial<Fleet[string]>, view: View = { kind: 'usage' }) =>
-      renderToStaticMarkup(
-        <TeamList
-          fleet={{ local: { ...EMPTY_MODEL, agents: [agent], ...model } }}
-          connections={[{ name: 'local', label: 'local', status: 'connected' }]}
-          selected="local"
-          view={view}
-          onSelect={() => {}}
-          onBuilder={() => {}}
-        />,
-      );
-    const row = '@dev on local';
-    const idle = list({ tasks: { same: task } });
-    expect(idle).not.toContain(row);
-    expect(idle).toContain('ACTIVE AGENTS · 0');
-    expect(idle).toContain('No agent is working.');
-    expect(idle).toContain('Show all (1)');
-    expect(list({ agents: [busy] })).toContain(row);
-    expect(list({ agents: [{ ...agent, queued: 1 }] })).toContain(row);
-    expect(list({ approvals: [{ agent: 'dev' } as never] })).toContain(row);
-    expect(list({ tasks: { same: { ...task, status: 'running' } } })).toContain(row);
-    expect(list({}, { kind: 'agent', agentId: 'dev' })).toContain(row);
+  const list = (model: Partial<Fleet[string]>, view: View = { kind: 'usage' }, showAll = false) =>
+    renderToStaticMarkup(
+      <TeamList
+        fleet={{ local: { ...EMPTY_MODEL, agents: [agent], ...model } }}
+        connections={[{ name: 'local', label: 'local', status: 'connected' }]}
+        selected="local"
+        view={view}
+        onSelect={() => {}}
+        onBuilder={() => {}}
+        showAll={showAll}
+      />,
+    );
+
+  it('always lists the agents of a connected machine', () => {
+    const out = list({ tasks: { same: task } });
+    expect(out).toContain('@dev on local');
+    expect(out).toContain('AGENTS · 1');
+    expect(out).not.toContain('Show all');
     expect(list({ agents: [] })).toContain('No agents yet.');
+  });
+
+  describe('task agents', () => {
+    const lead = { ...agent, id: 'lead', name: 'lead' };
+    const role = { ...agent, id: 'builder-role', name: 'builder-role', role: true };
+    const far = { ...role, id: 'far-role', name: 'far-role', remote: true };
+    const root = { ...task, id: 'root', rootId: 'root', agentId: 'lead', title: 'the job' };
+    const child = (id: string, agentId: string, extra: Partial<TaskRow> = {}): TaskRow => ({
+      ...task,
+      id,
+      agentId,
+      rootId: 'root',
+      parentId: 'root',
+      status: 'running',
+      ...extra,
+    });
+    const team = (tasks: TaskRow[], extra: Partial<Fleet[string]> = {}) => ({
+      agents: [lead, role, far],
+      tasks: Object.fromEntries([root, ...tasks].map((t) => [t.id, t])),
+      ...extra,
+    });
+
+    it('are listed by task, local and remote apart, with the job they belong to', () => {
+      const out = list(
+        team([
+          child('a', 'builder-role'),
+          child('b', 'far-role'),
+          child('c', 'far-role', { status: 'queued', createdAt: 2 }),
+          child('d', 'far-role', { status: 'done' }),
+        ]),
+      );
+      expect(out).toContain('AGENTS · 1');
+      expect(out).toContain('LOCAL TASKS · 1');
+      expect(out).toContain('REMOTE TASKS · 2');
+      expect(out.indexOf('task a')).toBeLessThan(out.indexOf('REMOTE TASKS'));
+      expect(out.indexOf('task b')).toBeGreaterThan(out.indexOf('REMOTE TASKS'));
+      expect(out).toContain('@lead: the job');
+      expect(out).toContain('Queued · @lead: the job');
+      expect(out).not.toContain('task d');
+      expect(out).not.toContain('@far-role on local');
+    });
+
+    it('leave the list when they are done, and are found again under Show all', () => {
+      const done = team([child('a', 'builder-role', { status: 'done' })]);
+      const out = list(done);
+      expect(out).not.toContain('TASKS');
+      expect(out).not.toContain('builder-role');
+      expect(out).toContain('Show all (3)');
+      expect(list(done, { kind: 'usage' }, true)).toContain('@builder-role on local');
+      // The one that is open stays.
+      expect(list(done, { kind: 'agent', agentId: 'builder-role', taskId: 'a' })).toContain(
+        '@builder-role on local',
+      );
+    });
+
+    it('come first when they need you, also when their task has ended', () => {
+      const out = list(
+        team(
+          [
+            child('a', 'far-role'),
+            child('b', 'far-role', { createdAt: 5 }),
+            child('c', 'far-role', { createdAt: 9, status: 'failed' }),
+          ],
+          {
+            agents: [lead, { ...far, kept: ['c'] }],
+            approvals: [{ agent: 'far-role', task: 'b' } as never],
+          },
+        ),
+      );
+      const at = ['c', 'b', 'a'].map((id) => out.indexOf(`task ${id}"`));
+      expect(at).toEqual([...at].sort((x, y) => x - y));
+      expect(at[0]).toBeGreaterThan(0);
+      expect(out).toContain('Still billed: sandbox not removed · @lead: the job');
+      expect(out).toContain('Waiting for your approval');
+    });
+
+    it('mark only the open task', () => {
+      const out = list(team([child('a', 'far-role'), child('b', 'far-role')]), {
+        kind: 'agent',
+        agentId: 'far-role',
+        taskId: 'b',
+      });
+      expect(out.match(/aria-current="true"/g)).toHaveLength(1);
+    });
   });
 
   it('binds all configuration and task calls to the machine that owns the view', async () => {
@@ -179,7 +258,7 @@ it('discovers a third machine through one connection and deduplicates directly c
       onBuilder={() => {}}
     />,
   );
-  expect(out).toContain('ACTIVE AGENTS · 3');
+  expect(out).toContain('AGENTS · 3');
   expect(out.match(/aria-label="@dev on dora"/g)).toHaveLength(1);
   expect(out.match(/aria-label="@dev on newuser"/g)).toHaveLength(1);
 });
@@ -205,7 +284,7 @@ describe('one sidebar', () => {
 
   it('lists the agents of a single machine without a machine heading', () => {
     const out = sidebar([local]);
-    expect(out).toContain('ACTIVE AGENTS · 1');
+    expect(out).toContain('AGENTS · 1');
     expect(out).toContain('aria-label="@dev on local"');
     expect(out).not.toContain('team-host');
     expect(out).not.toContain('Agents on local');

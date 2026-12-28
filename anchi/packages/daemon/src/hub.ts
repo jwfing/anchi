@@ -102,6 +102,10 @@ export interface HubOptions {
         saved(task: string): boolean;
         /** Its live sandbox goes with everything in it. */
         discards(task: string): boolean;
+        /** Whether the agent's sandboxes are on a remote machine. */
+        remote(agent: string): boolean;
+        /** Tasks whose sandbox is still there although it should be gone. */
+        kept(): string[];
       }
     | undefined;
   submitResult?(taskId: string, result: unknown): { ok: true };
@@ -328,6 +332,12 @@ export class Hub extends EventEmitter<HubEvents> {
   }
 
   summaries(): AgentSummary[] {
+    const files = this.opts.files?.();
+    const kept = new Map<string, string[]>();
+    for (const id of files?.kept() ?? []) {
+      const agentId = this.opts.store.getTask(id)?.agentId;
+      if (agentId) kept.set(agentId, [...(kept.get(agentId) ?? []), id]);
+    }
     return [...this.states.values()]
       .filter((s) => !s.role || s.used)
       .sort((a, b) => a.id.localeCompare(b.id))
@@ -336,6 +346,8 @@ export class Hub extends EventEmitter<HubEvents> {
         return {
           id: s.id,
           ...(s.role ? { role: true } : {}),
+          ...(files?.remote(s.id) ? { remote: true } : {}),
+          ...(kept.has(s.id) ? { kept: kept.get(s.id)! } : {}),
           ...(s.agent?.execution ? { execution: s.agent.execution } : {}),
           name: s.agent?.name ?? s.id,
           description: s.agent?.description,
@@ -357,7 +369,7 @@ export class Hub extends EventEmitter<HubEvents> {
       });
   }
 
-  private emitAgents(): AgentSummary[] {
+  emitAgents(): AgentSummary[] {
     const list = this.summaries();
     this.emit('agents', list);
     return list;

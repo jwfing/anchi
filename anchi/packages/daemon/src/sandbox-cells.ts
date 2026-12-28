@@ -163,6 +163,8 @@ export interface SandboxCellsOptions {
   notice?: (task: string, text: string) => void;
   /** Whether a task still exists: the files of one that was deleted are not saved. */
   exists?: (task: string) => boolean;
+  /** What `kept` answers may have changed. */
+  changed?: () => void;
   /** Whether a task's home is saved when its sandbox ends (default: it is). */
   keeps?: (task: string) => boolean;
   saveTimeoutMs?: number;
@@ -348,6 +350,7 @@ export class SandboxCells {
       }
       if (this.live.get(task) === live) this.live.delete(task);
       gone();
+      if (!removed) this.opts.changed?.();
     }
   }
 
@@ -394,6 +397,7 @@ export class SandboxCells {
         ),
       ).then(() => {
         if (this.live.get(task) === live) this.live.delete(task);
+        this.opts.changed?.();
       });
       this.live.set(task, live);
     }
@@ -405,6 +409,16 @@ export class SandboxCells {
     return Object.entries(this.records())
       .filter(([, { task }]) => !this.exists(task))
       .map(([id, { backend }]) => `${backend}: anchi-task-${id}`);
+  }
+
+  remote(agent: string): boolean {
+    return this.backendOf(agent) === 'instabox';
+  }
+
+  /** Tasks whose sandbox is still there although it should be gone. */
+  kept(): string[] {
+    const tasks = Object.values(this.records()).map(({ task }) => task);
+    return [...new Set(tasks)].filter((task) => !this.live.has(task) && this.exists(task));
   }
 
   /** Says once per sandbox that it is still there. */
