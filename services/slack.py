@@ -10,6 +10,7 @@ from common import Denied, fields, provider_request, rpc
 
 SELF = connectors.CONNECTORS['slack']
 CHANNEL = re.compile(r'[A-Z0-9]{1,32}')
+CURSOR = re.compile(r'[A-Za-z0-9_=:-]{1,512}')
 TS = re.compile(r'[0-9]{1,16}\.[0-9]{1,8}')
 ERRORS = {
     'not_in_channel': 'NOT_IN_CHANNEL',
@@ -23,13 +24,19 @@ ERRORS = {
 }
 
 
+def check_cursor(params):
+    if 'cursor' in params and (not isinstance(params['cursor'], str) or not CURSOR.fullmatch(params['cursor'])):
+        raise Denied('BAD_CURSOR')
+
+
 def validate(op, params):
     if op == 'slack.status':
         fields(params, ())
     elif op == 'slack.channels':
-        fields(params, ('limit',), ('limit',))
+        fields(params, ('limit', 'cursor'), ('limit',))
         if type(params['limit']) is not int or not 1 <= params['limit'] <= 200:
             raise Denied('BAD_LIMIT')
+        check_cursor(params)
     elif op in ('slack.history', 'slack.replies'):
         thread = ('thread_ts',) if op == 'slack.replies' else ()
         fields(params, ('channel', 'limit', 'oldest', 'cursor', *thread), ('channel', 'limit', *thread))
@@ -41,10 +48,7 @@ def validate(op, params):
             raise Denied('BAD_LIMIT')
         if 'oldest' in params and (type(params['oldest']) is not int or params['oldest'] < 0):
             raise Denied('BAD_OLDEST')
-        if 'cursor' in params and (
-            not isinstance(params['cursor'], str) or not re.fullmatch(r'[A-Za-z0-9_=:-]{1,512}', params['cursor'])
-        ):
-            raise Denied('BAD_CURSOR')
+        check_cursor(params)
     elif op == 'slack.post':
         fields(params, ('channel', 'text', 'thread_ts'), ('channel', 'text'))
         if not isinstance(params['channel'], str) or not CHANNEL.fullmatch(params['channel']):
@@ -68,11 +72,16 @@ def call(token, method, path, body=None, *, write=False):
     return result
 
 
-def channels(token, limit):
-    query = urlencode({'types': 'public_channel,private_channel', 'exclude_archived': 'true', 'limit': limit})
-    result = call(token, 'GET', '/api/conversations.list?' + query)
-    joined = [{'id': c['id'], 'name': c.get('name', '')} for c in result.get('channels', []) if c.get('is_member')]
-    return {'channels': joined[:limit], 'untrusted_content': True}
+def channels(token, params):
+    # The bot's own conversations; conversations.list pages through the whole workspace's.
+    query = urlencode({'types': 'public_channel,private_channel', 'exclude_archived': 'true', **params})
+    result = call(token, 'GET', '/api/users.conversations?' + query)
+    joined = [{'id': c['id'], 'name': c.get('name', '')} for c in result.get('channels', [])]
+    return {
+        'channels': joined[: params['limit']],
+        'untrusted_content': True,
+        'next_cursor': result.get('response_metadata', {}).get('next_cursor') or None,
+    }
 
 
 def history(token, params):
@@ -142,7 +151,7 @@ def handle(request):
     cred = connector_base.credential(SELF)
     token, account = cred['token'], cred['generation']
     if op == 'channels':
-        return connector_base.read(SELF, operation, params, account, lambda: channels(token, params['limit']))
+        return connector_base.read(SELF, operation, params, account, lambda: channels(token, params))
     if op in ('history', 'replies'):
         return connector_base.read(SELF, operation, params, account, lambda: history(token, params))
     return connector_base.write(SELF, operation, params, account, request_id, lambda p: p, lambda p: post(token, p))

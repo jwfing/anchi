@@ -16,16 +16,17 @@ export type SlackCall = (
 
 const channel = z.string().regex(/^[A-Z0-9]{1,32}$/);
 const ts = z.string().regex(/^[0-9]{1,16}\.[0-9]{1,8}$/);
+const cursor = z
+  .string()
+  .regex(/^[A-Za-z0-9_=:-]{1,512}$/)
+  .optional();
 const page = {
   limit: z.number().int().min(1).max(50),
   oldest: z.number().int().min(0).optional(),
-  cursor: z
-    .string()
-    .regex(/^[A-Za-z0-9_=:-]{1,512}$/)
-    .optional(),
+  cursor,
 };
 const PARAMS = {
-  channels: z.strictObject({ limit: z.number().int().min(1).max(200) }),
+  channels: z.strictObject({ limit: z.number().int().min(1).max(200), cursor }),
   history: z.strictObject({ channel, ...page }),
   replies: z.strictObject({ channel, thread_ts: ts, ...page }),
   post: z.strictObject({
@@ -76,6 +77,12 @@ const list = (v: unknown) =>
     (x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object',
   );
 
+/** Where the next page starts; Slack sends an empty string on the last one. */
+function nextCursor(answer: Record<string, unknown>): string | null {
+  const next = (answer.response_metadata as { next_cursor?: unknown } | undefined)?.next_cursor;
+  return typeof next === 'string' && next ? next : null;
+}
+
 function messages(answer: Record<string, unknown>, limit: number) {
   const out: Record<string, unknown>[] = [];
   let bytes = 0;
@@ -96,12 +103,11 @@ function messages(answer: Record<string, unknown>, limit: number) {
     clipped ||= text.length > TEXT_MAX;
     out.push(item);
   }
-  const next = (answer.response_metadata as { next_cursor?: unknown } | undefined)?.next_cursor;
   return {
     messages: out,
     untrusted_content: true,
     truncated: clipped || answer.has_more === true,
-    next_cursor: !clipped && typeof next === 'string' && next ? next : null,
+    next_cursor: clipped ? null : nextCursor(answer),
   };
 }
 
@@ -116,16 +122,18 @@ export async function runSlack(request: SlackRequest, call: SlackCall): Promise<
     ).then(slackResult);
   switch (request.op) {
     case 'channels': {
-      const answer = await get('conversations.list', {
+      // The bot's own conversations; conversations.list pages through the whole workspace's.
+      const answer = await get('users.conversations', {
         types: 'public_channel,private_channel',
         exclude_archived: true,
-        limit: request.params.limit,
+        ...request.params,
       });
       return {
         channels: list(answer.channels)
-          .filter((c) => c.is_member === true)
+          .slice(0, request.params.limit)
           .map((c) => ({ id: String(c.id), name: String(c.name ?? '').slice(0, 200) })),
         untrusted_content: true,
+        next_cursor: nextCursor(answer),
       };
     }
     case 'history':

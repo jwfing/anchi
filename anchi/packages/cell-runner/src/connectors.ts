@@ -236,9 +236,14 @@ export const CONNECTOR_TOOLS: ConnectorTool[] = [
     { page_id: id, paragraphs },
     true,
   ),
-  t('slack', 'channels', 'List the Slack channels the bot has joined. Read-only.', {
-    limit: limit(200),
-  }),
+  t(
+    'slack',
+    'channels',
+    'List the Slack channels the bot has joined. Read-only. With a next_cursor in the answer there are more: pass it as cursor.',
+    { limit: limit(200), cursor: { type: 'string', maxLength: 512 } },
+    false,
+    ['limit'],
+  ),
   t(
     'slack',
     'history',

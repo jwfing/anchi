@@ -90,7 +90,7 @@ CONNECTORS = {
             'slack.post': WRITE,
         },
         paths=(
-            r'/api/(conversations\.list|conversations\.history|conversations\.replies|chat\.postMessage|auth\.test|auth\.revoke)(\?.*)?',
+            r'/api/(users\.conversations|conversations\.history|conversations\.replies|chat\.postMessage|auth\.test|auth\.revoke)(\?.*)?',
         ),
     ),
     'x': Connector(

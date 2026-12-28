@@ -12,6 +12,7 @@ Follows the Keep a Changelog structure. The version comes from `anchi/package.js
 
 - Slack in task sandboxes on your computer: connect a bot token with `anchi setup service slack` and give an agent the `slack` connector, or a workflow step `slack: read`, `ask` or `write`. The services process calls Slack; the sandbox never holds a token.
 - `slack_replies` reads a Slack thread, in task sandboxes and on a remote server (update one with `anchi setup install`). Threads were invisible to agents before: `slack_history` lists only their first messages.
+- `slack_channels` lists every channel the bot has joined, page by page. In a workspace with many channels it could miss some, or answer with none.
 
 ### Changed
 

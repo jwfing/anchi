@@ -166,6 +166,7 @@ describe('Slack for sandboxes', () => {
       [{ op: 'delete', channel: 'C1' }, 'OPERATION_DENIED'],
       [{ op: 'constructor' }, 'OPERATION_DENIED'],
       [{ op: 'channels', limit: 5, path: '/api/x' }, 'BAD_REQUEST'],
+      [{ op: 'channels', limit: 5, cursor: 'a&types=im' }, 'BAD_CURSOR'],
       [{ op: 'channels', limit: 5, request_id: 'a'.repeat(32) }, 'BAD_REQUEST'],
       [{ op: 'history', channel: 'C1&x=1', limit: 5 }, 'BAD_CHANNEL'],
       [{ op: 'history', channel: 'C1', limit: 51 }, 'BAD_LIMIT'],
@@ -184,14 +185,20 @@ describe('Slack for sandboxes', () => {
     reply = {
       ok: true,
       channels: [
-        { id: 'C1', name: 'general', is_member: true, topic: { value: 'x' } },
-        { id: 'C2', name: 'random', is_member: false },
+        { id: 'C1', name: 'general', topic: { value: 'x' } },
+        { id: 'C2', name: 'random' },
       ],
+      response_metadata: { next_cursor: 'dGVhbQ==' },
     };
-    expect((await ask(slack!, { op: 'channels', limit: 5 }))?.result).toEqual({
-      channels: [{ id: 'C1', name: 'general' }],
+    expect((await ask(slack!, { op: 'channels', limit: 5, cursor: 'abc=' }))?.result).toEqual({
+      channels: [
+        { id: 'C1', name: 'general' },
+        { id: 'C2', name: 'random' },
+      ],
       untrusted_content: true,
+      next_cursor: 'dGVhbQ==',
     });
+    expect(new URLSearchParams(seen[0]!.url.split('?')[1]).get('cursor')).toBe('abc=');
     reply = {
       ok: true,
       messages: [{ ts: '1.1', user: 'U1', text: 'x'.repeat(5000), blocks: [], thread_ts: '1.1' }],
@@ -206,7 +213,7 @@ describe('Slack for sandboxes', () => {
     const thread = await ask(slack!, { op: 'replies', channel: 'C1', thread_ts: '1.1', limit: 2 });
     expect(thread?.result.messages.map((m: { text: string }) => m.text)).toEqual(['1', '2', '3']);
     expect(seen.map((s) => s.url.split('?')[0])).toEqual([
-      '/api/conversations.list',
+      '/api/users.conversations',
       '/api/conversations.history',
       '/api/conversations.replies',
     ]);
