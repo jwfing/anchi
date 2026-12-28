@@ -93,11 +93,34 @@ startup_timeout_sec = 10
 tool_timeout_sec = 3600
 `;
 
+const GITHUB_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
+const GIT_NAME = /^[^\p{C}$%\\<>"'`]{1,100}$/u;
+
+/**
+ * Commits are authored by the GitHub account the connector is linked to, through its noreply
+ * address, as guest/anchi_cell.py `git_author` does; without GitHub, by the agent.
+ */
+function gitAuthor(cell: SandboxCell, identifiers: Record<string, string>): [string, string] {
+  const { github_login: login, github_id: id, github_name: name } = identifiers;
+  if (
+    cell.connectors.includes('github') &&
+    login &&
+    GITHUB_LOGIN.test(login) &&
+    id &&
+    /^[1-9]\d{0,15}$/.test(id) &&
+    name &&
+    GIT_NAME.test(name)
+  )
+    return [name, `${id}+${login}@users.noreply.github.com`];
+  return [`${cell.agent} (Anchi agent)`, `${cell.agent}@agents.anchi.invalid`];
+}
+
 /** The runner's whole environment: nothing the sandbox came with is kept. */
 export function sandboxEnvironment(
   cell: SandboxCell,
   identifiers: Record<string, string>,
 ): Record<string, string> {
+  const [author, email] = gitAuthor(cell, identifiers);
   const env: Record<string, string> = {
     HOME: '/home/agent',
     USER: 'agent',
@@ -108,8 +131,8 @@ export function sandboxEnvironment(
     ANCHI_TASK: cell.task,
     ANCHI_AGENT: cell.agent,
     ANCHI_RUNTIME: cell.runtime,
-    GIT_AUTHOR_NAME: `${cell.agent} (Anchi agent)`,
-    GIT_AUTHOR_EMAIL: `${cell.agent}@agents.anchi.invalid`,
+    GIT_AUTHOR_NAME: author,
+    GIT_AUTHOR_EMAIL: email,
     GIT_COMMITTER_NAME: `${cell.agent} (Anchi agent)`,
     GIT_COMMITTER_EMAIL: `${cell.agent}@agents.anchi.invalid`,
     GIT_TERMINAL_PROMPT: '0',

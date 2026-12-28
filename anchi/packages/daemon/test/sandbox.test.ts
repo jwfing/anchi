@@ -665,6 +665,30 @@ it('gives the runner placeholders only', () => {
   expect(auth.tokens.access_token!.endsWith('.anchi-placeholder')).toBe(true);
 });
 
+it('lets the linked GitHub account author commits, and the agent commit them', () => {
+  const who = { github_login: 'octo', github_id: '42', github_name: 'Octo Cat' };
+  const env = (ids: Record<string, string>, connectors = ['github']) => {
+    const e = sandboxEnvironment({ ...cell, connectors }, { claude_kind: 'oauth', ...ids });
+    expect(e.GIT_COMMITTER_EMAIL).toBe('dev-agent@agents.anchi.invalid');
+    return `${e.GIT_AUTHOR_NAME} <${e.GIT_AUTHOR_EMAIL}>`;
+  };
+  expect(env(who)).toBe('Octo Cat <42+octo@users.noreply.github.com>');
+  const agent = 'dev-agent (Anchi agent) <dev-agent@agents.anchi.invalid>';
+  expect(env({})).toBe(agent);
+  expect(env(who, [])).toBe(agent);
+  for (const bad of [
+    { github_login: '$(id)' },
+    { github_login: 'a'.repeat(40) },
+    { github_id: '0' },
+    { github_id: '4 2' },
+    { github_name: 'A\nB' },
+    { github_name: '<x>' },
+    { github_name: 'x ${HOME}' },
+    { github_name: '' },
+  ])
+    expect(env({ ...who, ...bad }), JSON.stringify(bad)).toBe(agent);
+});
+
 describe('the sbx backend', () => {
   /** An `sbx` that records its arguments and answers from the environment of the test. */
   function fake(script: string): { bin: string; log: () => string[] } {
