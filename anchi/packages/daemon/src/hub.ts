@@ -75,6 +75,47 @@ interface LiveCell {
 }
 
 export const DEFAULT_TURN_TIMEOUT_MS = 60 * 60_000;
+
+/** Calls `expired` once it has run for `ms`, not counting the time it is paused. */
+class TurnClock {
+  private left: number;
+  private since = 0;
+  private pauses = 0;
+  private timer?: NodeJS.Timeout;
+
+  constructor(
+    ms: number,
+    private readonly expired: () => void,
+  ) {
+    this.left = ms;
+    this.start();
+  }
+
+  private start(): void {
+    this.since = Date.now();
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      this.expired();
+    }, this.left);
+  }
+
+  /** Counted: it goes on when every pause was resumed. */
+  pause(): void {
+    if (this.pauses++ || !this.timer) return;
+    clearTimeout(this.timer);
+    // At least 1: a wait that begins just as the time is up must not switch the limit off.
+    this.left = Math.max(1, this.left - (Date.now() - this.since));
+  }
+
+  resume(): void {
+    if (--this.pauses === 0 && this.timer) this.start();
+  }
+
+  stop(): void {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+  }
+}
 const SCAN_TIMEOUT_MS = 120_000;
 /** How long closing waits for the cell to exit (the runner is killed after 15 s). */
 const CLOSE_WAIT_MS = 20_000;
@@ -120,7 +161,10 @@ export interface HubOptions {
   skills?: SkillStore;
   /** A connector service holds a cell's write for approval (see ApprovalWatcher.addPolicy). */
   onPolicyApproval?(task: TaskRow, connector: string, id: string): Promise<void>;
-  /** Longest a single turn may run before it is cancelled and the task fails. */
+  /**
+   * Longest a single turn may work before it is cancelled and the task fails; waiting for tasks it
+   * delegated does not count.
+   */
   turnTimeoutMs?: number;
   log?(msg: string): void;
   /**
@@ -1040,12 +1084,13 @@ export class Hub extends EventEmitter<HubEvents> {
       const onAbort = () => cell.session.cancel(turnId);
       signal.addEventListener('abort', onAbort, { once: true });
       const limit = this.opts.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS;
-      const timer = setTimeout(() => {
+      const clock = new TurnClock(limit, () => {
         timedOut = true;
         cell.session.cancel(turnId);
         // A runner that ignores the cancel loses its cell.
         setTimeout(() => this.closeCell(task.id, 'turn timed out'), 10_000).unref();
-      }, limit);
+      });
+      this.clocks.set(task.id, clock);
       const prompt = instructions(agent);
       // Without the extra context the turn still runs, on the user's text alone.
       const input = this.opts.turnInput
@@ -1077,7 +1122,8 @@ export class Hub extends EventEmitter<HubEvents> {
           this.record(task, event);
         }
       } finally {
-        clearTimeout(timer);
+        clock.stop();
+        this.clocks.delete(task.id);
         signal.removeEventListener('abort', onAbort);
         cell.lastUsed = Date.now();
         this.armIdle(task.id);
@@ -1366,13 +1412,24 @@ export class Hub extends EventEmitter<HubEvents> {
   /** Turns waiting for a task they delegated, by task; counted, as one turn may wait twice. */
   private blocked = new Map<string, number>();
 
+  /** Time limits of the turns under way, by task. */
+  private clocks = new Map<string, TurnClock>();
+
+  /**
+   * The task's turn waits for another task until the returned function is called: it does no work,
+   * so it neither takes a place nor uses up its time.
+   */
   private block(taskId: string): () => void {
+    // This turn's: a wait may outlive a turn that was cancelled.
+    const clock = this.clocks.get(taskId);
+    clock?.pause();
     this.blocked.set(taskId, (this.blocked.get(taskId) ?? 0) + 1);
     this.roomChanged();
     let released = false;
     return () => {
       if (released) return;
       released = true;
+      clock?.resume();
       const n = (this.blocked.get(taskId) ?? 1) - 1;
       if (n > 0) this.blocked.set(taskId, n);
       else this.blocked.delete(taskId);
