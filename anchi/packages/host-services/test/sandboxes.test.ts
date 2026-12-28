@@ -35,6 +35,9 @@ const placeholder = { authorization: 'Bearer anchi-placeholder' };
 // Unix socket paths are short: macOS caps them at 104 bytes.
 const root = mkdtempSync(join(process.platform === 'darwin' ? '/tmp' : tmpdir(), 'asb-'));
 let seen: { host: string; url: string; authorization?: string; account?: string }[] = [];
+/** The proxy's own question who the GitHub token belongs to: kept apart from the sandboxes'. */
+let asked: string[] = [];
+let account: (answer: (body: string) => void) => void;
 let tls: Server;
 let plain: Server;
 let proxy: HostProxy;
@@ -131,6 +134,10 @@ beforeAll(async () => {
     { stdio: 'ignore' },
   );
   const answer: Parameters<typeof createHttpServer>[1] = (req, res) => {
+    if (req.url === '/user' && req.headers['user-agent'] === 'anchi-egress-verify') {
+      asked.push(String(req.headers.authorization));
+      return account((body) => res.end(body));
+    }
     seen.push({
       host: String(req.headers.host),
       url: req.url!,
@@ -159,6 +166,8 @@ afterAll(() => {
 
 beforeEach(() => {
   seen = [];
+  asked = [];
+  account = (answer) => answer('not an account');
   const vault = new Vault(mkdtempSync(join(root, 'v-')));
   vault.unlock(Buffer.alloc(32, 'k').toString('base64'));
   credentials = new CredentialStore(vault);
@@ -262,6 +271,54 @@ describe('sandbox registrations', () => {
     await new Promise((r) => setTimeout(r, 750));
     expect((await sts(ops)).body).toContain('AWS_LOGIN_EXPIRED');
     expect(seen.length).toBe(3);
+  });
+
+  it('says whose account GitHub is linked to, asking once per token', async () => {
+    account = (answer) => answer('{"login":"octo","id":42,"name":"Octo <b> Cat"}');
+    const who = { github_login: 'octo', github_id: '42', github_name: 'Octo b Cat' };
+    const github = { connectors: ['github'] as SandboxRegistration['connectors'] };
+    expect((await proxy.registerSandbox(spec('one'))).identifiers).toEqual({
+      claude_kind: 'oauth',
+    });
+    expect(asked).toEqual([]);
+    for (const task of ['two', 'three'])
+      expect((await proxy.registerSandbox(spec(task, github))).identifiers).toMatchObject(who);
+    expect(asked).toEqual([`Bearer ${GITHUB}`]);
+    const other = `ghp_${'o'.repeat(36)}`;
+    credentials.importToken('github', other);
+    account = (answer) => answer('{"login":"$(id)","id":42}');
+    expect((await proxy.registerSandbox(spec('four', github))).identifiers).toEqual({
+      claude_kind: 'oauth',
+    });
+    expect(asked.at(-1)).toBe(`Bearer ${other}`);
+    expect(readFileSync(audit.file, 'utf8')).not.toContain('octo');
+  });
+
+  it('does not report a sandbox that was removed while GitHub was asked', async () => {
+    let release = () => {};
+    const reached = new Promise<void>((resolve) => {
+      account = (answer) => {
+        release = () => answer('{"login":"octo","id":42}');
+        resolve();
+      };
+    });
+    const pending = proxy.registerSandbox(spec('gone', { connectors: ['github'] }));
+    const refused = expect(pending).rejects.toThrow('SANDBOX_ENDED');
+    await reached;
+    await proxy.unregisterSandbox('gone');
+    release();
+    await refused;
+  });
+
+  it('records what a sandbox may do', async () => {
+    await proxy.registerSandbox(
+      spec('rev', { connectors: ['github'], access: { github: 'comment' }, comment_on: 'a/b#7' }),
+    );
+    expect(rows().at(-1)).toMatchObject({
+      event: 'register',
+      access: { github: 'comment' },
+      comment_on: 'a/b#7',
+    });
   });
 
   it('injects the login of its own runtime only', async () => {

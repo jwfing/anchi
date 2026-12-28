@@ -2591,7 +2591,8 @@ describe('deleting agents', () => {
     expect(notices.at(-1)).toBe(`delegated task ${fromLead.id} (@dev) was deleted with @dev`);
     expect((await client.call('agents.list')).map((a) => a.id)).not.toContain('dev');
     await expect(client.call('tasks.create', { agentId: 'dev', text: 'x' })).rejects.toThrow(
-      /unknown agent/,
+      // The shipped role of that name is no longer hidden.
+      /dev is a role/,
     );
     expect(transport.execs.some((e) => e.args.join(' ') === 'anchi-cell purge-agent dev')).toBe(
       true,

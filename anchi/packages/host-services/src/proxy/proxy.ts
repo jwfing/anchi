@@ -4,7 +4,7 @@ import {
   type Server,
   type ServerResponse,
 } from 'node:http';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, mkdirSync, rmSync } from 'node:fs';
 import { connect, type Server as NetServer, type Socket } from 'node:net';
 import { join } from 'node:path';
@@ -38,7 +38,13 @@ import {
   type RefUpdate,
   writeSummary,
 } from '../rules/high-risk.ts';
-import { verifyAccount, VerifyError, verifyRequests } from '../rules/verify.ts';
+import {
+  type GithubIdentity,
+  githubIdentity,
+  verifyAccount,
+  VerifyError,
+  verifyRequests,
+} from '../rules/verify.ts';
 import { type Access, accessRefusal } from '../rules/access.ts';
 import { isWrite } from '../rules/writes.ts';
 import { RULES } from '../rules/table.ts';
@@ -55,6 +61,9 @@ import { readBody, resolvePublic, upstreamRequest } from './upstream.ts';
 export const STREAM_THRESHOLD = 8 * 1024 * 1024;
 const HEAD_MAX = 64 * 1024;
 const CREDENTIAL_ALERTS_MAX = 20;
+/** A sandbox's start waits this long to learn who its commits are by. */
+const GITHUB_IDENTITY_WAIT_MS = 5_000;
+const GITHUB_IDENTITY_RETRY_MS = 60_000;
 export const PRINCIPAL = 'host';
 export const SANDBOXES_MAX = 32;
 /** Each new host costs a signed certificate, so one sandbox cannot ask for them without end. */
@@ -137,6 +146,8 @@ type Refusal = { status: number; body: Buffer; headers: Headers };
 export class HostProxy {
   private readonly host: Session = { principal: null };
   private readonly sandboxes = new Map<string, Sandbox>();
+  private githubWho: { key: string; identity: GithubIdentity | null; retryAt: number } | null =
+    null;
   listenPort: number | null = null;
   private outer?: Server;
   private readonly inner: Server;
@@ -317,6 +328,16 @@ export class HostProxy {
       this.sandboxes.delete(spec.task);
       this.deps.log(`sandbox listener: ${(err as Error).message}`);
       throw new ControlError('LISTEN_FAILED');
+    }
+    if (grants.has('github')) {
+      const who = await this.githubAccount();
+      // Unregistered while GitHub was asked: its listeners are gone.
+      if (this.sandboxes.get(spec.task) !== sandbox) throw new ControlError('SANDBOX_ENDED');
+      if (who) {
+        identifiers.github_login = who.github_login;
+        identifiers.github_id = String(who.github_id);
+        identifiers.github_name = who.github_name;
+      }
     }
     this.deps.audit.row({
       event: 'register',
@@ -1097,6 +1118,50 @@ export class HostProxy {
         err instanceof VerifyError ? err.message : 'VERIFY_UNEXPECTED_RESPONSE',
       );
     }
+  }
+
+  /**
+   * The account the stored GitHub token belongs to, for commit authorship: asked once per token,
+   * and again after a while when it could not be read. Null then; the agent is the author.
+   */
+  private async githubAccount(): Promise<GithubIdentity | null> {
+    let credential: Credential;
+    try {
+      credential = this.credential('github');
+    } catch {
+      return null;
+    }
+    const key = createHash('sha256').update(JSON.stringify(credential)).digest('hex');
+    const known = this.githubWho;
+    if (known?.key === key && (known.identity || Date.now() < known.retryAt)) return known.identity;
+    let identity: GithubIdentity | null = null;
+    let status = 0;
+    try {
+      const request = verifyRequests('github', credential)[0]!;
+      const { host } = splitUrl(request.url);
+      const { address } = await this.resolve(host);
+      if (address) {
+        const response = await upstreamRequest({
+          address,
+          host,
+          port: this.port(host, 443),
+          ca: this.deps.network?.ca,
+          tls: true,
+          method: request.method,
+          path: request.url.slice(request.url.indexOf(host) + host.length) || '/',
+          headers: { ...request.headers, host },
+          body: null,
+          timeoutMs: GITHUB_IDENTITY_WAIT_MS,
+        });
+        status = response.status;
+        identity = githubIdentity(status, await readBody(response.body, 65536));
+      }
+    } catch {
+      // Unreachable: the agent stays the author.
+    }
+    this.deps.audit.row({ event: 'identity', connector: 'github', status });
+    this.githubWho = { key, identity, retryAt: Date.now() + GITHUB_IDENTITY_RETRY_MS };
+    return identity;
   }
 
   /** What GitHub says about a pull request, for a workflow's check: fixed GETs, nothing else. */

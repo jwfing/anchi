@@ -187,6 +187,8 @@ export const agentLayerSchema = z.strictObject({
   sandbox: sandboxSchema.optional(),
   /** Agents this agent may delegate tasks to. */
   delegates: z.array(delegateRefSchema).max(50).optional(),
+  /** Roles this agent may make task agents from, as their conductor. */
+  roles: z.array(idSchema).max(50).optional(),
   triggers: z.array(triggerSchema).max(20).optional(),
   /**
    * Skill ids in `skills/`, copied into the cell at task start. The bundle's size and file count,
@@ -237,6 +239,7 @@ export const resolvedAgentSchema = z
     network: z.literal('proxy').default('proxy'),
     sandbox: sandboxSchema.default('cell'),
     delegates: z.array(delegateRefSchema).default([]),
+    roles: z.array(idSchema).default([]),
     triggers: z.array(triggerSchema).default([]),
     skills: z.array(idSchema).default([]),
     approvals: approvalsSchema.default({}),

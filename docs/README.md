@@ -15,6 +15,7 @@ Anchi is a secured agent team: Codex, Claude Code and Hermes agents in disposabl
 | [Troubleshooting](../skills/anchi/references/troubleshooting.md) | Setup and runtime errors, recovery and limitations |
 | [Roadmap](ROADMAP.md) | Current priorities, preview status and contribution routes |
 | [Agent team](AGENT_TEAM.md) | Connect accounts; create, configure and delete agents; delegation, approvals, egress, triggers, skills and tasks |
+| [Roles and conductors](ROLES.md) | An agent that makes temporary task agents (developer, reviewer, sysop) from roles with a ceiling on access |
 | [Key bindings](KEYBINDINGS.md) | TUI keys: the leader key, the command palette and `~/.anchi/keybindings.json` |
 | [Connectors](CONNECTORS.md) | Gmail, Drive, Notion, Slack, X and Reddit operations, scopes, and authorization |
 | [Reddit setup](REDDIT_SETUP.md) | Approved Data API client, browser OAuth, posts and comment tools |

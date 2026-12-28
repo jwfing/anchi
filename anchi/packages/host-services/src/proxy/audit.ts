@@ -11,7 +11,9 @@ export class Audit {
   constructor(readonly file: string) {}
 
   row(entry: Record<string, unknown>): void {
-    const line = `${JSON.stringify({ ...entry, ts: Math.round(Date.now()) / 1000 }, Object.keys({ ...entry, ts: 0 }).sort())}\n`;
+    const row = Object.entries({ ...entry, ts: Math.round(Date.now()) / 1000 });
+    row.sort(([a], [b]) => (a < b ? -1 : 1));
+    const line = `${JSON.stringify(Object.fromEntries(row))}\n`;
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
     try {
       if (statSync(this.file).size > AUDIT_MAX_BYTES) renameSync(this.file, `${this.file}.1`);

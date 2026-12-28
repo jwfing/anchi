@@ -81,6 +81,8 @@ export type AgentStatus = 'idle' | 'working' | 'error';
 export interface AgentSummary {
   node?: string;
   peer?: { node: string; agent: string; machine: string; online: boolean };
+  /** Task agents are made from it by a conductor; the user gives it no tasks. */
+  role?: boolean;
   execution?: Execution;
   id: string;
   name: string;
@@ -715,6 +717,21 @@ export interface DaemonStatus {
   sandboxesLeft?: string[];
 }
 
+/** A role, shipped or from `~/.anchi/roles`; `error` when it cannot be used as it is. */
+export interface RoleInfo {
+  id: string;
+  description: string;
+  runtimes: string[];
+  /** The most access by connector: read, comment, ask or write. */
+  access: Record<string, string>;
+  /** Repositories with rules of their own. */
+  repositories: string[];
+  differentRuntimeFrom?: string;
+  /** The user's file; a role as shipped has none. */
+  file?: string;
+  error?: string;
+}
+
 /** A workflow file in `~/.anchi/workflows`; `error` when it cannot be used as it is. */
 export interface WorkflowInfo {
   id: string;
@@ -808,6 +825,8 @@ export interface Methods {
   'tasks.scan': [{ taskId: string }, { clean: boolean; findings: unknown[]; files: number }];
   /** Waits until the task's current turn ends (CLI). */
   'tasks.wait': [{ taskId: string }, TaskRow];
+  /** The roles conductors make task agents from. */
+  'roles.list': [Record<string, never>, RoleInfo[]];
   'workflows.list': [Record<string, never>, WorkflowInfo[]];
   /** Starts a run; each step's task gets the access its step names, not its agent's. */
   'workflows.start': [{ workflow: string; input?: Record<string, string> }, WorkflowRun];

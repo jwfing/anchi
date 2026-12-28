@@ -190,6 +190,28 @@ it('refuses an ungranted peer agent and forged origin without starting a cell', 
   expect(t.workCells.starts).toHaveLength(0);
 });
 
+it('makes task agents from roles while in a team, and offers no role to other machines', async () => {
+  const layout = home({ lead: 'roles: [dev]' });
+  const { daemon, client } = await start(layout, new Cells());
+  await client.call('peers.configure', {
+    label: 'local',
+    listen: '127.0.0.1',
+    port: 0,
+    address: 'tls://127.0.0.1:0',
+  });
+  const lead = await client.call('tasks.create', {
+    agentId: 'lead',
+    text: 'call anchi_spawn {"role":"dev","task":"x"}',
+  });
+  const answer = JSON.parse((await finished(daemon, lead.id)).result!);
+  expect(answer).toMatchObject({ ok: true, result: { agent: 'dev', status: 'done' } });
+  const child = daemon.hub.getTask(answer.result.task);
+  expect(child).toMatchObject({ parentId: lead.id });
+  // Used now, so it is listed here; still not for others.
+  expect((await client.call('agents.list')).some((a) => a.id === 'dev' && a.role)).toBe(true);
+  expect((await client.call('peers.identity')).agents.map((a) => a.id)).toEqual(['lead']);
+});
+
 it('executes and mirrors local → peer → another peer without a coordinator wrapper', async () => {
   const t = await peerTeam();
   writeFileSync(

@@ -238,6 +238,8 @@ once per request id (ids and the limit of 200 a day are kept on disk), and not s
 that ended meanwhile. The bot's token reaches every channel the
 bot is in: agents with the connector can read all of them, and what they read is untrusted text.
 
+A conductor, an agent with `roles`, chooses what its [task agents](docs/ROLES.md) do and may be misled by what it reads. The daemon refuses access beyond the role's file and checks it again at each turn; the proxy enforces the levels. It does not limit which repository a role with write access works in.
+
 A [workflow](docs/WORKFLOWS.md) step replaces its agent's grants with the access its file names, and
 the services hold the sandbox to it: `read` and `comment` refuse every other write outright, and a
 request whose effect cannot be read for certain counts as a write. The workflow believes only what

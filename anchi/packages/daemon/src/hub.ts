@@ -13,18 +13,25 @@ import {
   resolveAgent,
   type Runtime,
   runtimeSchema,
+  accessExceeds,
+  checkResult,
+  limitAccess,
+  listRoleIds,
+  loadRole,
+  type Role,
+  roleAgent,
   SOCIAL_CONNECTORS,
 } from '@anchi/core';
-import type { AgentStatus, AgentSummary, RuntimeEvent, TaskRow } from '@anchi/protocol';
+import type { AgentStatus, AgentSummary, RoleInfo, RuntimeEvent, TaskRow } from '@anchi/protocol';
 import { CellSession } from './cell.ts';
 import type { SkillStore } from './skills.ts';
-import { ToolDispatcher } from './tools.ts';
+import { type SpawnRequest, ToolDispatcher } from './tools.ts';
 import type { Guest } from './guest.ts';
 import { instructions, WORKDIR } from './prompt.ts';
 import type { Store } from './store.ts';
 import type { TeamCoordinator } from './team-coordinator.ts';
 import type { TeamWorker } from './team.ts';
-import type { TaskStep } from './workflows.ts';
+import { handIn, type TaskStep } from './workflows.ts';
 
 /** An agent as a task runs it: a workflow's step replaces what its file grants. */
 type TaskAgent = ResolvedAgent & { step?: TaskStep };
@@ -47,6 +54,10 @@ interface AgentState {
   id: string;
   agent?: ResolvedAgent;
   error?: string;
+  /** Not an agent of the user's: task agents are made from it. */
+  role: boolean;
+  /** A task was made from the role, so clients list it. */
+  used: boolean;
   queue: Job[];
   /** Turns running now, by task: up to the agent's `maxTasks`, one per task. */
   running: Map<string, { job: Job; controller: AbortController }>;
@@ -152,7 +163,17 @@ export class Hub extends EventEmitter<HubEvents> {
       agents: () => [...this.summaries(), ...(this.opts.peers?.()?.agents() ?? [])],
       delegate: (parent, agent, target, text, key) =>
         this.delegate(parent, agent, target, text, key),
-      sendTask: (id, text, key) => this.sendTask(id, text, key),
+      spawn: (parent, agent, request, key) => this.spawn(parent, agent, request, key),
+      roles: (agent) => this.rolesOf(agent),
+      output: (id) => {
+        const step = this.opts.store.taskStep<TaskStep>(id);
+        if (!step || !Object.keys(step.result).length) return undefined;
+        return this.opts.store.taskResult(id) ?? null;
+      },
+      sendTask: (id, text, key) => {
+        const step = this.opts.store.taskStep<TaskStep>(id);
+        return this.sendTask(id, text + handIn(step?.result ?? {}), key);
+      },
       getTask: (id) => this.getTask(id),
       children: (id) => this.children(id),
       wait: (id) => this.wait(id),
@@ -162,6 +183,13 @@ export class Hub extends EventEmitter<HubEvents> {
         await this.opts.onPolicyApproval(task, connector, id);
       },
       submitResult: (id, result) => {
+        const step = this.opts.store.taskStep<TaskStep>(id);
+        if (step?.role) {
+          const checked = checkResult(step.result, result);
+          if ('error' in checked) throw new Error(checked.error);
+          this.opts.store.setTaskResult(id, checked.values);
+          return { ok: true };
+        }
         if (!this.opts.submitResult) throw new Error('workflows are not available');
         return this.opts.submitResult(id, result);
       },
@@ -176,7 +204,21 @@ export class Hub extends EventEmitter<HubEvents> {
   }
 
   private resolve(id: string): ResolvedAgent {
-    return this.builtin(id) ?? resolveAgent(id, this.opts.layout);
+    return (
+      this.builtin(id) ??
+      (this.isRole(id)
+        ? roleAgent(loadRole(id, this.opts.layout))
+        : resolveAgent(id, this.opts.layout))
+    );
+  }
+
+  /** An agent of the same id hides a role. */
+  isRole(id: string): boolean {
+    return (
+      !this.opts.builtins?.some((a) => a.id === id) &&
+      !listAgentIds(this.opts.layout).includes(id) &&
+      listRoleIds(this.opts.layout).includes(id)
+    );
   }
 
   /**
@@ -187,9 +229,23 @@ export class Hub extends EventEmitter<HubEvents> {
    */
   private agentFor(task: TaskRow): TaskAgent {
     const pinned = runtimeSchema.safeParse(task.runtime);
-    const agent =
-      (pinned.success && this.builtin(task.agentId, pinned.data)) || this.resolve(task.agentId);
-    const step = this.opts.store.taskStep<TaskStep>(task.id);
+    let step = this.opts.store.taskStep<TaskStep>(task.id);
+    let agent: ResolvedAgent;
+    if (this.isRole(task.agentId)) {
+      const role = loadRole(task.agentId, this.opts.layout);
+      agent = roleAgent(
+        role,
+        step?.role?.runtime ?? pinned.data,
+        step?.role?.repository ?? step?.commentOn?.split('#')[0],
+      );
+      // The role as its file says now is the limit, also for a task made before a change.
+      if (step) step = { ...step, access: limitAccess(role, step.access) };
+      if (step && !step.commentOn && step.access.github === 'comment')
+        step.access = { ...step.access, github: 'read' };
+    } else {
+      agent =
+        (pinned.success && this.builtin(task.agentId, pinned.data)) || this.resolve(task.agentId);
+    }
     if (!step) return agent;
     const access = Object.entries(step.access);
     return {
@@ -200,6 +256,7 @@ export class Hub extends EventEmitter<HubEvents> {
       // What the agent's file allows beyond its connectors was not given by the step.
       highRisk: { ...agent.highRisk, disable: [] },
       delegates: [],
+      roles: [],
     };
   }
 
@@ -219,12 +276,27 @@ export class Hub extends EventEmitter<HubEvents> {
 
   reload(): AgentSummary[] {
     const builtinIds = (this.opts.builtins ?? []).map((a) => a.id);
-    const ids = [...new Set([...builtinIds, ...listAgentIds(this.opts.layout)])];
+    const ids = [
+      ...new Set([
+        ...builtinIds,
+        ...listAgentIds(this.opts.layout),
+        ...listRoleIds(this.opts.layout),
+      ]),
+    ];
     for (const [id, s] of this.states) {
       if (!ids.includes(id) && !s.running.size && !s.queue.length) this.states.delete(id);
     }
     for (const id of ids) {
-      const state: AgentState = this.states.get(id) ?? { id, queue: [], running: new Map() };
+      const state: AgentState = this.states.get(id) ?? {
+        id,
+        role: false,
+        used: false,
+        queue: [],
+        running: new Map(),
+      };
+      const role = this.isRole(id);
+      if (role && !state.role) state.used = this.opts.store.listTasks(id, 1).length > 0;
+      state.role = role;
       try {
         state.agent = this.resolve(id);
         state.error = undefined;
@@ -246,11 +318,13 @@ export class Hub extends EventEmitter<HubEvents> {
 
   summaries(): AgentSummary[] {
     return [...this.states.values()]
+      .filter((s) => !s.role || s.used)
       .sort((a, b) => a.id.localeCompare(b.id))
       .map((s) => {
         const status: AgentStatus = s.running.size ? 'working' : s.error ? 'error' : 'idle';
         return {
           id: s.id,
+          ...(s.role ? { role: true } : {}),
           ...(s.agent?.execution ? { execution: s.agent.execution } : {}),
           name: s.agent?.name ?? s.id,
           description: s.agent?.description,
@@ -315,6 +389,15 @@ export class Hub extends EventEmitter<HubEvents> {
     if (!text.trim()) throw new Error('empty task');
     if (step && state.agent.execution)
       throw new Error(`@${agentId} runs on another node, which cannot hold it to a step's access`);
+    if (state.role) {
+      if (!step)
+        throw new Error(
+          `${agentId} is a role: an agent with \`roles: [${agentId}]\` makes task agents from it`,
+        );
+      const more = accessExceeds(loadRole(agentId, this.opts.layout), step.access);
+      if (more) throw new Error(more);
+    }
+    state.used = true;
     let task = this.opts.store.createTask({ agentId, trigger, title: text });
     if (step) this.opts.store.setTaskStep(task.id, step);
     if (state.agent.execution) {
@@ -346,6 +429,9 @@ export class Hub extends EventEmitter<HubEvents> {
     if (state.running.has(taskId) || state.queue.some((j) => j.taskId === taskId)) {
       throw new Error('this task already has a turn in progress');
     }
+    // What it handed in answered the message before.
+    const step = this.opts.store.taskStep<TaskStep>(taskId);
+    if (step?.role) this.opts.store.setTaskStep(taskId, step);
     const row = this.opts.store.setStatus(taskId, 'queued');
     this.emit('task', row);
     this.enqueue(state, { taskId, text });
@@ -377,15 +463,7 @@ export class Hub extends EventEmitter<HubEvents> {
       return this.opts.store.teamEffect(requestKey, ['delegate', parent.id, targetId, text], () =>
         this.delegate(parent, parentAgent, targetId, text),
       );
-    if (parent.depth + 1 > DELEGATION.maxDepth) {
-      throw new Error(`delegation is limited to ${DELEGATION.maxDepth} levels`);
-    }
-    if (this.opts.store.children(parent.id).length >= DELEGATION.maxChildren) {
-      throw new Error(`a task may start at most ${DELEGATION.maxChildren} delegated tasks`);
-    }
-    if (this.opts.store.treeTurns(parent.rootId) >= DELEGATION.maxTreeTurns) {
-      throw new Error(`this task tree used its ${DELEGATION.maxTreeTurns} turns`);
-    }
+    this.checkDelegation(parent);
     for (
       let t: TaskRow | undefined = parent;
       t;
@@ -398,21 +476,171 @@ export class Hub extends EventEmitter<HubEvents> {
     if (targetId.includes('/')) return this.opts.peers!().delegate(parent, targetId, text);
     const state = this.state(targetId);
     if (!state.agent) throw new Error(`agent "${targetId}" has a config error: ${state.error}`);
+    if (state.role) throw new Error(`${targetId} is a role; use anchi_spawn`);
     if (!text.trim()) throw new Error('empty task');
+    return this.startChild(parent, state, text, (id) => `delegated to @${targetId} as ${id}`);
+  }
+
+  private checkDelegation(parent: TaskRow): void {
+    if (parent.depth + 1 > DELEGATION.maxDepth) {
+      throw new Error(`delegation is limited to ${DELEGATION.maxDepth} levels`);
+    }
+    if (this.opts.store.children(parent.id).length >= DELEGATION.maxChildren) {
+      throw new Error(`a task may start at most ${DELEGATION.maxChildren} delegated tasks`);
+    }
+    if (this.opts.store.treeTurns(parent.rootId) >= DELEGATION.maxTreeTurns) {
+      throw new Error(`this task tree used its ${DELEGATION.maxTreeTurns} turns`);
+    }
+  }
+
+  /** The roles an agent may make task agents from, for the agent and for the user. */
+  private rolesOf(agent: ResolvedAgent): Record<string, unknown>[] {
+    return this.roles()
+      .filter((r) => agent.roles.includes(r.id))
+      .map(({ file: _file, ...r }) => r);
+  }
+
+  roles(): RoleInfo[] {
+    return listRoleIds(this.opts.layout).map((id) => {
+      try {
+        const role = loadRole(id, this.opts.layout);
+        return {
+          id,
+          description: role.description,
+          runtimes: role.runtimes,
+          access: role.access as Record<string, string>,
+          repositories: role.rules.flatMap((r) => r.repos),
+          ...(role.differentRuntimeFrom ? { differentRuntimeFrom: role.differentRuntimeFrom } : {}),
+          ...(role.file ? { file: role.file } : {}),
+          ...(this.isRole(id) ? {} : { error: `an agent is named ${id} too; rename one of them` }),
+        };
+      } catch (err) {
+        return {
+          id,
+          description: '',
+          runtimes: [],
+          access: {},
+          repositories: [],
+          error: (err as Error).message.slice(0, 2000),
+        };
+      }
+    });
+  }
+
+  /**
+   * Makes a task agent from a role for `parent`, its conductor. The conductor reads what others
+   * wrote and may be misled, so nothing it asks for goes beyond the role's file.
+   */
+  spawn(
+    parent: TaskRow,
+    conductor: ResolvedAgent,
+    request: SpawnRequest,
+    requestKey?: string,
+  ): TaskRow {
+    if (!conductor.roles.includes(request.role))
+      throw new Error(
+        `@${conductor.id} may not use the role ${request.role}; see anchi_list_roles`,
+      );
+    if (requestKey)
+      return this.opts.store.teamEffect(
+        requestKey,
+        ['spawn', parent.id, request.role, JSON.stringify(request)],
+        () => this.spawn(parent, conductor, request),
+      );
+    this.checkDelegation(parent);
+    if (!this.isRole(request.role)) throw new Error(`there is no role ${request.role}`);
+    const role = loadRole(request.role, this.opts.layout);
+    const pullRequest = request.pull_request ?? null;
+    const repository = request.repository ?? pullRequest?.split('#')[0] ?? null;
+    if (pullRequest && repository!.toLowerCase() !== pullRequest.split('#')[0]!.toLowerCase())
+      throw new Error('the pull request is not in the repository');
+    if (role.rules.length && !repository)
+      throw new Error(`role ${role.id} has rules per repository: name the repository`);
+    const access = request.access ?? role.access;
+    const more = accessExceeds(role, access);
+    if (more) throw new Error(more);
+    if (access.github === 'comment' && !pullRequest)
+      throw new Error(
+        'commenting needs pull_request; without one, ask for the access {"github":"read"}',
+      );
+    const step: TaskStep = {
+      role: { runtime: this.runtimeFor(role, parent, pullRequest, request.runtime), repository },
+      access,
+      commentOn: access.github === 'comment' ? pullRequest : null,
+      result: request.result ?? {},
+    };
+    // Its file may have been written or repaired just now.
+    if (!this.states.get(role.id)?.agent) this.reload();
+    const text = [
+      ...(repository ? [`Repository: https://github.com/${repository}`] : []),
+      ...(pullRequest ? [`Pull request: ${pullRequest}`] : []),
+      ...(repository ? [''] : []),
+      request.task,
+    ].join('\n');
+    return this.startChild(
+      parent,
+      this.state(role.id),
+      text + handIn(step.result),
+      (id) => `made ${id} from the role ${role.id}, on ${step.role!.runtime}`,
+      step,
+    );
+  }
+
+  /** The runtime of a new task agent: allowed by its role, and another one where that asks so. */
+  private runtimeFor(
+    role: Role,
+    parent: TaskRow,
+    pullRequest: string | null,
+    asked?: Runtime,
+  ): Runtime {
+    if (asked && !role.runtimes.includes(asked))
+      throw new Error(`role ${role.id} runs on ${role.runtimes.join(' or ')}, not ${asked}`);
+    let others = role.differentRuntimeFrom
+      ? this.opts.store.children(parent.id).filter((t) => t.agentId === role.differentRuntimeFrom)
+      : [];
+    // Only who worked on this pull request, when a task says which one it made.
+    const url = pullRequest && `https://github.com/${pullRequest.replace('#', '/pull/')}`;
+    const made = others.filter((t) =>
+      t.links.some((l) => url && l.toLowerCase().startsWith(url.toLowerCase())),
+    );
+    if (made.length) others = made;
+    const used = new Set(
+      others.map((t) => this.opts.store.taskStep<TaskStep>(t.id)?.role?.runtime ?? t.runtime),
+    );
+    const free = role.runtimes.filter((r) => !used.has(r));
+    const runtime = asked ?? free[0];
+    if (!runtime || !free.includes(runtime))
+      throw new Error(
+        `role ${role.id} must run on another runtime than ${role.differentRuntimeFrom}, which used ` +
+          `${[...used].join(' and ')}${free.length ? `; use ${free.join(' or ')}` : ''}`,
+      );
+    return runtime;
+  }
+
+  private startChild(
+    parent: TaskRow,
+    state: AgentState,
+    text: string,
+    note: (id: string) => string,
+    step?: TaskStep,
+  ): TaskRow {
+    if (!state.agent) throw new Error(`"${state.id}" has a config error: ${state.error}`);
+    state.used = true;
     return this.opts.store.transaction(() => {
       let task = this.opts.store.createTask({
-        agentId: targetId,
+        agentId: state.id,
         trigger: 'delegation',
         title: text,
         parent,
       });
+      if (step) this.opts.store.setTaskStep(task.id, step);
       if (state.agent?.execution) {
         this.opts.store.setExecution(task.id, state.agent.execution);
         task = this.getTask(task.id);
       }
       task = this.opts.peers?.()?.localChild(parent, task) ?? task;
       this.emit('task', task);
-      this.record(parent, { type: 'notice', text: `↳ delegated to @${targetId} as ${task.id}` });
+      this.record(parent, { type: 'notice', text: `↳ ${note(task.id)}` });
       this.enqueue(state, { taskId: task.id, text });
       return task;
     });
@@ -566,7 +794,10 @@ export class Hub extends EventEmitter<HubEvents> {
     }
     const events = this.opts.store.events(taskId);
     if (fresh) {
-      if (this.opts.store.taskStep(taskId))
+      const step = this.opts.store.taskStep<TaskStep>(taskId);
+      if (step?.role)
+        throw new Error(`${taskId} was made by a conductor; ask it to make another task agent`);
+      if (step)
         throw new Error(
           `${taskId} is a workflow's step; resume its run with anchi workflow resume`,
         );
