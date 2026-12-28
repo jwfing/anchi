@@ -1,32 +1,7 @@
-import { lookup } from 'node:dns/promises';
 import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import type { Readable } from 'node:stream';
 import type { Headers } from '../rules/decide.ts';
-import { publicAddress } from '../rules/address.ts';
-
-/** `host` resolved once and checked: the proxy connects to this address, never resolves again. */
-export async function resolvePublic(
-  host: string,
-): Promise<{ address: string | null; reason: string | null }> {
-  // An IP literal is checked as it is.
-  if (/^[\d.]+$/.test(host) || host.includes(':')) {
-    const [address, reason] = publicAddress([
-      { family: host.includes(':') ? 6 : 4, address: host },
-    ]);
-    return { address, reason };
-  }
-  let infos: { address: string; family: number }[];
-  try {
-    infos = await lookup(host, { all: true, verbatim: true });
-  } catch (err) {
-    return { address: null, reason: `cannot resolve ${host}: ${(err as Error).message}` };
-  }
-  const [address, reason] = publicAddress(
-    infos.map((i) => ({ family: i.family as 4 | 6, address: i.address })),
-  );
-  return { address, reason };
-}
 
 export interface UpstreamResponse {
   status: number;

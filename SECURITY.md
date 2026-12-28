@@ -221,14 +221,25 @@ confirmation and can undo. The trust zones differ from a remote server's:
 With [task sandboxes](docs/HOST_PLACEMENT.md#agents-in-task-sandboxes) on, the services process
 gives each task's sandbox an identity of its own: a Unix socket in the 0700 state directory,
 reached only by the daemon's relay for that sandbox. The socket decides which task, connectors,
-approvals and runtime login apply. Everything a sandbox sends is terminated and decided, as in a
-cell. The boundary is the sandbox's: an `sbx` microVM whose network is denied, or a container
+approvals and runtime login apply. What reaches the proxy is terminated and decided, as in a
+cell; what may skip it is below. The boundary is the sandbox's: an `sbx` microVM whose network is denied, or a container
 without network or capabilities on an instabox VM. An agent that escapes that container reaches a
-VM with a network, but none of the user's credentials; the VM's SSH token is in a 0600 file on the
+VM with a network and none of the user's credentials, at most the placeholder below; the VM's SSH token is in a 0600 file on the
 user's computer. In an `sbx` sandbox the agent is root, and can ask `sbx`'s own proxy, which
 refuses it. A task's saved home is the agent's own data: it is scanned by the services for real
 credentials when the cell closes, never unpacked on the computer, and given back to that task only.
 A credential is never added to a request without TLS.
+
+On an instabox VM the relay, which runs outside the container, sends two kinds of traffic straight
+out, each connection or fetch only after the proxy allowed and audited it: HTTPS to hosts no rule
+names, for agents without an egress list, and git fetches from `github.com`. The first is not read:
+the audit has the host, not the requests, and only public addresses are connected to. For the
+second, the user may store a read-only GitHub token at instabox (`ANCHI_GITHUB_READ`), the one
+credential that is then not only in the vault. The VM holds instabox's placeholder; instabox's
+proxy outside the VM adds the token, for `github.com` only. Anchi does not use the Secret when it
+is readable in the VM or allowed for another host. An agent with the `github` connector can fetch
+every repository that token reads, and one that escapes the container can do so without an audit
+row; it cannot write with it. Pushes and the API go through the proxy and the vault as before.
 
 Slack in a sandbox has no placeholder. The services process opens one more socket for the sandbox,
 takes four fixed operations there (list channels, read a channel or thread, post), checks every

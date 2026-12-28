@@ -1,3 +1,5 @@
+import { lookup } from 'node:dns/promises';
+
 /**
  * Destinations the proxy never connects to: every range the VM's kernel backstop lists for the
  * proxy's user (services/network_rules.py), and every address Python's `ipaddress` calls not
@@ -131,6 +133,29 @@ export function publicAddress(infos: readonly ResolvedAddress[]): [string | null
   }
   if (chosen === null) return [null, 'no address'];
   return [chosenText, null];
+}
+
+/** `host` resolved once and checked: the proxy connects to this address, never resolves again. */
+export async function resolvePublic(
+  host: string,
+): Promise<{ address: string | null; reason: string | null }> {
+  // An IP literal is checked as it is.
+  if (/^[\d.]+$/.test(host) || host.includes(':')) {
+    const [address, reason] = publicAddress([
+      { family: host.includes(':') ? 6 : 4, address: host },
+    ]);
+    return { address, reason };
+  }
+  let infos: { address: string; family: number }[];
+  try {
+    infos = await lookup(host, { all: true, verbatim: true });
+  } catch (err) {
+    return { address: null, reason: `cannot resolve ${host}: ${(err as Error).message}` };
+  }
+  const [address, reason] = publicAddress(
+    infos.map((i) => ({ family: i.family as 4 | 6, address: i.address })),
+  );
+  return { address, reason };
 }
 
 /** The first address of each listed range, for the test that the proxy refuses them all. */

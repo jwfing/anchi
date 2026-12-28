@@ -24,11 +24,13 @@ export interface SandboxBackend {
    * Creates a sandbox without network access or anything of this computer in it, with a user
    * `agent` and the tools' archives, unpacked by the caller, in TOOLS_DIR under their names.
    */
-  create(id: string, tools: Tool[]): Promise<void>;
+  create(id: string, tools: Tool[], cell: SandboxCell): Promise<void>;
   /** Called once the proxy's CA and the runtime are in place. */
   installed?(id: string): Promise<void>;
   /** A command in the sandbox whose stdio the caller owns. */
   spawn(id: string, args: string[], user: 'root' | 'agent'): ChildProcessWithoutNullStreams;
+  /** The relay beside the agent's container, where there is a place beside it; else it runs inside. */
+  relay?(id: string, services: string[]): ChildProcessWithoutNullStreams;
   /** Removes the sandbox and everything in it, running or not; one that is gone is fine. */
   destroy(id: string): Promise<void>;
   /** Whether the sandbox is still there, running or not; throws when that cannot be told. */
@@ -223,7 +225,7 @@ fi
 tar -x --no-same-owner -C /
 git config --system url."https://github.com/".insteadOf git@github.com:
 git config --system --add url."https://github.com/".insteadOf ssh://git@github.com/
-install -d -o agent -g agent -m 0755 /run/anchi
+[ -d /run/anchi ] || install -d -o agent -g agent -m 0755 /run/anchi
 install -d -o agent -g agent -m 0700 /home/agent`;
 
 /**
@@ -266,7 +268,7 @@ export async function startSandbox(
     })());
   try {
     goOn();
-    await backend.create(id, files.tools);
+    await backend.create(id, files.tools, cell);
     goOn();
     await install(id, backend, files);
     goOn();
@@ -284,11 +286,10 @@ export async function startSandbox(
         'rm -rf ~/.codex/skills; [ ! -d /opt/anchi-skills/skills ] || ln -s /opt/anchi-skills/skills ~/.codex/skills',
       );
     }
-    const channel = backend.spawn(
-      id,
-      [NODE, '/opt/anchi/relay.mjs', '/run/anchi', ...Object.keys(services)],
-      'agent',
-    );
+    const names = Object.keys(services);
+    const channel =
+      backend.relay?.(id, names) ??
+      backend.spawn(id, [NODE, '/opt/anchi/relay.mjs', '/run/anchi', ...names], 'agent');
     children.push(channel);
     channel.stderr.resume();
     relay = serveEgressRelay(
