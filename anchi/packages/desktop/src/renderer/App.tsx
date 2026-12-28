@@ -46,7 +46,7 @@ export type View =
   | { kind: 'builder' }
   | { kind: 'inbox' }
   | { kind: 'usage' }
-  | { kind: 'settings'; section?: SettingsSection }
+  | { kind: 'settings'; section?: SettingsSection; role?: string }
   | { kind: 'welcome' };
 
 export interface AppContext {
@@ -811,7 +811,7 @@ function ScopedView({
         )}
         <div className="machine-body">
           {view.kind === 'settings' ? (
-            <SettingsView section={view.section} />
+            <SettingsView section={view.section} role={view.role} />
           ) : view.kind === 'inbox' ? (
             <NeedsYouView
               fleet={fleet}

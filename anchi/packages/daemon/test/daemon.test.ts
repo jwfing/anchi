@@ -1938,6 +1938,32 @@ describe('builder', () => {
     expect(readFileSync(join(root, 'agents/new-agent.yaml'), 'utf8')).toBe('runtime: codex\n');
     expect(readFileSync(join(root, 'agents/dev.yaml'), 'utf8')).toBe(original);
     expect(existsSync(join(root, 'agents/bad.yaml'))).toBe(false);
+    // With roles it is a conductor; one that does not exist cannot be created.
+    const lead = await client.call('agents.createPreview', {
+      agentId: 'lead-starter',
+      runtime: 'codex',
+      roles: ['reviewer', 'sysop'],
+    });
+    expect(lead.errors).toEqual([]);
+    expect(lead.agentYaml).toContain('roles: [reviewer, sysop]\nkeepFiles: true\n');
+    await client.call('builder.apply', { proposalId: lead.id });
+    const { current } = await client.call('agents.settings', { agentId: 'lead-starter' });
+    expect(current).toMatchObject({ roles: ['reviewer', 'sysop'], keepFiles: true });
+    const nobody = await client.call('agents.createPreview', {
+      agentId: 'nobody',
+      runtime: 'codex',
+      roles: ['nope'],
+    });
+    expect(nobody.errors).toEqual(['role "nope" does not exist']);
+    await expect(client.call('builder.apply', { proposalId: nobody.id })).rejects.toThrow('nope');
+    // Roles are read and changed over the same socket.
+    const patch = { access: { github: 'read' as const } };
+    const { base } = await client.call('roles.update', { roleId: 'reviewer', patch });
+    await client.call('roles.update', { roleId: 'reviewer', patch, apply: true, base });
+    expect((await client.call('roles.get', { roleId: 'reviewer' })).current.access).toEqual({
+      github: 'read',
+    });
+    await expect(client.call('roles.get', { roleId: '../agents/dev' })).rejects.toThrow('no role');
     // A role is hidden by an agent of its name: said before one is made, not at every edit after.
     const hiding = await client.call('agents.createPreview', {
       agentId: 'sysop',
@@ -2816,6 +2842,8 @@ describe('agent settings', () => {
     const settings = await client.call('agents.settings', { agentId: 'dev' });
     expect(settings.current).toEqual({
       name: 'dev',
+      roles: [],
+      keepFiles: false,
       description: '',
       runtime: 'codex',
       model: '',

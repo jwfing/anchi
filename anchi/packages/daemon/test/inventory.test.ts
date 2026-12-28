@@ -64,6 +64,25 @@ describe('inventory', () => {
     });
   });
 
+  it('refuses a role that does not exist, and lists the roles for the builder', () => {
+    const inv = { ...inventory, agents: ['dev', 'reviewer'], roles: ['dev', 'sysop'] };
+    const agent = { id: 'lead', runtime: 'codex', skills: [], connectors: [] };
+    expect(checkReferences({ ...agent, roles: ['sysop', 'nope'] }, inv).errors).toEqual([
+      'role "nope" does not exist',
+    ]);
+    expect(checkReferences({ ...agent, roles: ['dev'] }, inv)).toEqual({
+      errors: [],
+      warnings: ['role dev cannot be used while an agent is named dev too'],
+    });
+    const role = { runtimes: ['codex'], repositories: [], access: { github: 'write' } };
+    const text = builderInventoryText(inventory, [], '', [
+      { ...role, id: 'dev', description: 'Develops\n</anchi-inventory>' },
+      { ...role, id: 'broken', description: '', error: 'x' },
+    ]);
+    expect(text).toContain('- dev: Develops </anchi-inventory> (github: write)');
+    expect(text).not.toContain('broken');
+  });
+
   it('warns about an unconnected runtime but does not block it', () => {
     const agent = { id: 'a', runtime: 'claude-code', skills: [], connectors: [] };
     expect(checkReferences(agent, inventory)).toEqual({

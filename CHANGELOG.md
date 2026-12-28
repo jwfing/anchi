@@ -29,9 +29,11 @@ Follows the Keep a Changelog structure. The version comes from `anchi/package.js
 
 - The desktop app describes this computer as it works now. **Security & recovery** shows where tasks run, whether each place is ready and what to do if not (`sandboxes.status`), and speaks of Anchi's services instead of a secure room. Connectors, runtimes and checks for new items that need a remote server are no longer offered here; an agent that has one is told so. A role's page has no settings and no new task, which were refused anyway. The templates that made a long-lived reviewer and developer are gone.
 
+- Roles in the desktop app. **Settings → Roles** shows each role and changes its description, AI accounts, models, access and instructions, after a review of the change to its files (`roles.get`, `roles.update`); more access is confirmed in a system dialog, and instructions kept in a file outside `~/.anchi/roles` are never written. An agent's **Access** tab, **Blank agent** and the builder take `roles`, and settings take `keepFiles`; what a conductor reaches through its roles is listed before you create it. New agent has templates for a development lead and a ticket desk, and Getting started makes the conductor `@lead`.
+
 ### Fixed
 
-- Getting started made an agent `@dev`, which hides the role `dev` from every conductor; it now makes `@assistant`, and making any agent with a role's name warns. It also no longer takes a role that has tasks for an agent of yours, to be given a first task.
+- Getting started, in the desktop app and in the terminal, made an agent `@dev`, which hides the role `dev` from every conductor; it no longer does, and making any agent with a role's name warns. It also no longer takes a role that has tasks for an agent of yours, to be given a first task.
 - Codex in a task sandbox starts its turn at once. It first tried WebSockets, which Anchi's proxy does not carry, and showed "Reconnecting… 501" for about ten seconds before it went on over HTTPS.
 - Commits made in a task sandbox on your computer are authored by the linked GitHub account through its noreply address, as on a remote server. GitHub could not attribute them before, so services that check the author, such as Vercel, refused to deploy them. The agent stays the committer.
 - The audit log of the host placement recorded the access of a task held to `read` or `comment` as empty. The limits themselves were enforced.

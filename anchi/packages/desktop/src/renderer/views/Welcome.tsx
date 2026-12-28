@@ -139,10 +139,14 @@ export function WelcomeView({ onFinish }: { onFinish: () => void }) {
   const startAgent = async () => {
     if (!status) return;
     const proposal = await act(() =>
-      call('agents.createPreview', { agentId: 'assistant', runtime: suggestedRuntime(status) }),
+      call('agents.createPreview', {
+        agentId: first,
+        runtime: suggestedRuntime(status),
+        ...(host ? { roles: ['dev', 'reviewer', 'sysop'] } : {}),
+      }),
     );
     if (!proposal) return;
-    await act(() => call('builder.apply', { proposalId: proposal.id }), '@assistant created');
+    await act(() => call('builder.apply', { proposalId: proposal.id }), `@${first} created`);
   };
 
   const giveTask = async (text: string) => {
@@ -157,6 +161,7 @@ export function WelcomeView({ onFinish }: { onFinish: () => void }) {
 
   const ready = host ? 'the services run' : 'the secure room is ready';
   // What keeps this computer from running a task; with sandboxes off, it takes no sign-in either.
+  const first = host ? 'lead' : 'assistant';
   const off = host && sandboxes.places?.length === 0;
   const blocked = host && sandboxes.places && !sandboxesReady(sandboxes.places) && (
     <>
@@ -389,7 +394,9 @@ export function WelcomeView({ onFinish }: { onFinish: () => void }) {
             </h3>
             {at < 2 && (
               <span className="small muted">
-                Make an agent and give it a first task. It gets none of your accounts.
+                {host
+                  ? 'Make an agent that leads a team of temporary ones, and give it a first task.'
+                  : 'Make an agent and give it a first task. It gets none of your accounts.'}
               </span>
             )}
             {at === 2 && blocked}
@@ -420,9 +427,12 @@ export function WelcomeView({ onFinish }: { onFinish: () => void }) {
               ) : (
                 <>
                   <span className="small muted">
-                    @assistant thinks with {accountName(suggestedRuntime(status))}, with no
-                    connections and no access to your files. Change it later, or describe other
-                    agents under New agent.
+                    @{first} thinks with {accountName(suggestedRuntime(status))}, with no
+                    connections of its own and no access to your files.{' '}
+                    {host
+                      ? 'It leads: for real work it makes temporary task agents that develop, review or investigate, with the accounts you connect in Settings.'
+                      : ''}{' '}
+                    Change it later, or describe other agents under New agent.
                   </span>
                   <div className="row">
                     <button
@@ -430,7 +440,7 @@ export function WelcomeView({ onFinish }: { onFinish: () => void }) {
                       className="btn btn-primary"
                       onClick={() => void startAgent()}
                     >
-                      Create @assistant
+                      Create @{first}
                     </button>
                   </div>
                 </>

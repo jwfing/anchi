@@ -20,6 +20,10 @@ export interface AgentPatch {
   highRisk?: { disable: HighRiskId[] };
   /** Replaces the delegation allowlist, including when inherited from a template. */
   delegates?: string[];
+  /** The roles it may make task agents from, as their conductor. */
+  roles?: string[];
+  /** False removes the key: files go with the sandbox, unless a template keeps them. */
+  keepFiles?: boolean;
   /**
    * Per connector, whether its writes wait for approval. The map replaces the file's; an empty
    * one removes the key, so the defaults apply again.
@@ -123,6 +127,9 @@ export function patchAgentYaml(text: string, patch: AgentPatch): string {
   set('skills', patch.skills, true);
   set('connectors', patch.connectors, true);
   set('delegates', patch.delegates, true);
+  set('roles', patch.roles, true);
+  if (patch.keepFiles === false && !inherits) doc.delete('keepFiles');
+  else if (patch.keepFiles !== undefined) replace(['keepFiles'], doc.createNode(patch.keepFiles));
   // An empty egress list is not the same as none (open egress): it is always written.
   if (patch.egress === null) doc.delete('egress');
   else if (patch.egress !== undefined) {

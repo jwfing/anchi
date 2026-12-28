@@ -1,6 +1,14 @@
 import { peerNetworkConfigSchema, peerRecordSchema, peerNodeSchema } from '@anchi/protocol';
 import { autoPublishWarning } from '@anchi/core/publish';
-import { agentLayerSchema, idSchema, parseYamlAs, sanitizeLine } from '@anchi/core';
+import {
+  addedAccess,
+  agentLayerSchema,
+  idSchema,
+  parseYamlAs,
+  rolePatchSchema,
+  sanitizeLine,
+  type StepAccess,
+} from '@anchi/core';
 import type {
   HostStatus,
   AgentPatch,
@@ -11,6 +19,9 @@ import type {
   MethodName,
   Notifications,
   PeerDirectory,
+  RoleInfo,
+  RolePatch,
+  RoleSettings,
   RuntimeId,
   ServiceConnectorId,
   SetupStatus,
@@ -33,6 +44,9 @@ export const DESKTOP_METHODS: ReadonlySet<MethodName> = new Set<MethodName>([
   'agents.list',
   'agents.settings',
   'agents.createPreview',
+  'roles.list',
+  'roles.get',
+  'roles.update',
   'team.nodes',
   'team.preview',
   'agents.update',
@@ -157,6 +171,15 @@ const PARAMS: Partial<Record<MethodName, (params: object) => void>> = {
       throw new Error('give one host name, such as registry.npmjs.org');
     }
   },
+  'roles.get': (p) => {
+    idSchema.parse((p as { roleId?: unknown }).roleId);
+  },
+  // The dialog compares the patch: only one that parses gets that far.
+  'roles.update': (p) => {
+    const { roleId, patch } = p as { roleId?: unknown; patch?: unknown };
+    idSchema.parse(roleId);
+    rolePatchSchema.parse(patch);
+  },
   'tasks.delete': (p) => {
     const id = (p as { taskId?: unknown }).taskId;
     if (typeof id !== 'string' || !id || id.length > 80) throw new Error('choose a task');
@@ -234,6 +257,10 @@ export function widening(current: AgentSettings['current'], patch: AgentPatch): 
   for (const id of patch.delegates ?? []) {
     if (!current.delegates?.includes(id)) out.push(`delegate tasks to @${id}`);
   }
+  for (const id of patch.roles ?? []) {
+    if (!current.roles?.includes(id))
+      out.push(`make task agents from the role ${sanitizeLine(id).slice(0, 40)}, with its access`);
+  }
   for (const id of patch.highRisk?.disable ?? []) {
     if (!current.highRisk?.disable.includes(id)) out.push(`${id} without asking you`);
   }
@@ -307,18 +334,26 @@ export async function confirmation(
       roles = [],
     } = parseYamlAs(proposal.agentYaml, agentLayerSchema);
     let delegation = '';
+    const now =
+      proposal.kind === 'create' || !(delegates.length || roles.length)
+        ? undefined
+        : ((await read('agents.settings', { agentId: proposal.agentId })) as AgentSettings);
     if (delegates.length) {
-      const before =
-        proposal.kind === 'create'
-          ? []
-          : ((await read('agents.settings', { agentId: proposal.agentId })) as AgentSettings).fixed
-              .delegates;
+      const before = now?.fixed.delegates ?? [];
       const added = delegates.filter((id) => !before.includes(id));
       if (added.length)
         delegation = `Allow @${proposal.agentId} to delegate tasks to ${added.map((id) => `@${id}`).join(', ')}. Recipients keep their own access and approval rules.`;
     }
-    if (roles.length)
-      delegation += `${delegation ? ' ' : ''}Allow @${proposal.agentId} to make task agents from the roles ${roles.join(', ')}, with up to each role's access.`;
+    const newRoles = roles.filter((id) => !now?.current?.roles?.includes(id));
+    if (newRoles.length) {
+      const known = (await read('roles.list', {}).catch(() => [])) as RoleInfo[];
+      const reach = newRoles.map((id) => {
+        const role = known.find((r) => r.id === id);
+        const access = Object.entries(role?.access ?? {}).map(([c, level]) => `${c}: ${level}`);
+        return `• ${id}${access.length ? ` (${sanitizeLine(access.join(', '))})` : ''}`;
+      });
+      delegation += `${delegation ? '\n\n' : ''}Allow @${proposal.agentId} to make task agents from these roles, with up to each role's access:\n\n${reach.join('\n')}`;
+    }
     if (!execution)
       return delegation
         ? {
@@ -342,6 +377,18 @@ export async function confirmation(
     return {
       message: `Give @${p.agentId} more access?`,
       detail: `It will be able to use or do:\n\n${added.map((a) => `• ${a}`).join('\n')}`,
+      button: 'Give access',
+    };
+  }
+  if (call.method === 'roles.update') {
+    const p = call.params as { roleId: string; patch?: RolePatch; apply?: unknown };
+    if (p.apply !== true || !p.patch?.access) return undefined;
+    const { current } = (await read('roles.get', { roleId: p.roleId })) as RoleSettings;
+    const added = addedAccess(current.access as StepAccess, p.patch.access as StepAccess);
+    if (!added.length) return undefined;
+    return {
+      message: `Give task agents of the role ${p.roleId} more access?`,
+      detail: `Every conductor that uses this role can then give its task agents:\n\n${added.map((a) => `• ${sanitizeLine(a).slice(0, 80)}`).join('\n')}`,
       button: 'Give access',
     };
   }

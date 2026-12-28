@@ -8,6 +8,7 @@ import { transcript } from '../transcript.ts';
 import { plainWords } from '../access.ts';
 import { connectorName } from '../logos.tsx';
 import { accountName, Composer, Icon, type IconName, Linked } from '../ui.tsx';
+import { RoleChoices, useRoles } from './Roles.tsx';
 import { onHost } from '../vault.tsx';
 import { TranscriptItem } from './TaskPanel.tsx';
 
@@ -20,8 +21,30 @@ export const TEMPLATES: {
   needs: string[];
   /** Its connectors are services that only a remote server has. */
   server?: true;
+  /** A conductor, whose roles need task sandboxes. */
+  host?: true;
   request: string;
 }[] = [
+  {
+    id: 'lead',
+    icon: 'users',
+    title: 'Development lead',
+    about: 'Has a change developed, reviewed and corrected by task agents.',
+    needs: ['Roles: dev, reviewer'],
+    host: true,
+    request:
+      'Create a conductor with the id lead that takes an issue or a description of a feature. It has a dev task agent make the change and open a pull request, then a reviewer review it, and sends real problems back to the same dev until the review of the newest commit approves. It never merges: it tells me when the pull request is ready. Roles: dev and reviewer. It needs no connector itself.',
+  },
+  {
+    id: 'support',
+    icon: 'inbox',
+    title: 'Ticket desk',
+    about: 'Has the cause of a reported problem found, then fixed.',
+    needs: ['Roles: sysop, dev, reviewer'],
+    host: true,
+    request:
+      'Create a conductor with the id support that takes a report of a problem in production. It has a sysop task agent find the cause from logs, metrics and code, and shows me the evidence and a draft of an issue. After my yes, a dev makes the issue and the fix and a reviewer reviews it, until the review approves. When the cause is not clear it says so and stops. It never merges and never answers the customer. Roles: sysop, dev and reviewer. It needs no connector itself.',
+  },
   {
     id: 'researcher',
     icon: 'search',
@@ -180,6 +203,8 @@ function Starters({
   const [node, setNode] = useState('');
   const [worker, setWorker] = useState('');
   const [blank, setBlank] = useState(false);
+  const [team, setTeam] = useState<string[]>([]);
+  const { roles } = useRoles();
   useEffect(() => {
     let current = true;
     setNode('');
@@ -201,7 +226,11 @@ function Starters({
     const proposal = await act(() =>
       node
         ? call('team.preview', { agentId, execution: { server: node, agent: worker } })
-        : call('agents.createPreview', { agentId, runtime }),
+        : call('agents.createPreview', {
+            agentId,
+            runtime,
+            ...(team.length ? { roles: team } : {}),
+          }),
     );
     if (proposal) dispatch({ type: 'proposal', proposal });
   };
@@ -209,7 +238,7 @@ function Starters({
     <div className="templates">
       <span className="section-label">START FROM A TEMPLATE</span>
       <div className="template-grid">
-        {TEMPLATES.filter((t) => !t.server || !host).map((t) => (
+        {TEMPLATES.filter((t) => (host ? !t.server : !t.host)).map((t) => (
           <button
             type="button"
             key={t.id}
@@ -240,7 +269,9 @@ function Starters({
             <Icon name="plus" size={18} />
           </span>
           <span className="strong">Blank agent</span>
-          <span className="small muted">No connections. Add access later.</span>
+          <span className="small muted">
+            No connections. {host ? 'Tick roles to make it a conductor.' : 'Add access later.'}
+          </span>
           <span className="chips">
             <span className="chip chip-off">No access</span>
           </span>
@@ -298,6 +329,14 @@ function Starters({
               Review
             </button>
           </div>
+          {!node && host && !!roles?.length && (
+            <div className="col">
+              <span className="small muted">
+                Roles it makes task agents from. With none, it does the work itself.
+              </span>
+              <RoleChoices roles={roles} value={team} onChange={setTeam} />
+            </div>
+          )}
           {node && (
             <p className="small muted">
               The member uses that machine’s agent and its access. Tasks, results and approvals
@@ -347,6 +386,7 @@ export function Diff({ text }: { text: string }) {
 function ProposalPanel({ proposal: p }: { proposal: BuilderProposal }) {
   const { act, dispatch, setView, call } = useApp();
   const [settings, setSettings] = useState<AgentSettings>();
+  const { roles } = useRoles();
   useEffect(() => {
     let current = true;
     setSettings(undefined);
@@ -365,7 +405,7 @@ function ProposalPanel({ proposal: p }: { proposal: BuilderProposal }) {
         ? 'Review: replaces the whole file'
         : 'Review the changes';
   const done = () => dispatch({ type: 'proposalDone', proposalId: p.id });
-  const words = settings ? plainWords(settings.current, settings.fixed, connectorName) : [];
+  const words = settings ? plainWords(settings.current, settings.fixed, connectorName, roles) : [];
   return (
     <section className="panel proposal" aria-label="Proposal review">
       <div className="approval-band">
