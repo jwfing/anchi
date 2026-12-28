@@ -20,6 +20,7 @@ Follows the Keep a Changelog structure. The version comes from `anchi/package.js
 
 ### Changed
 
+- The 60 minutes a turn may take no longer include the time it waits for tasks it delegated, so a conductor is not cut off while its developers and reviewers work.
 - A task sandbox's files are deleted with it, local and remote, and no longer copied to your computer; a task continued later starts again from its first request and last answer. `keepFiles: true` in an agent or role file, or `keep_files` from a conductor, saves and restores them as before. Tasks whose files were already saved keep them. Files that are not kept are not scanned for credentials when the sandbox ends.
 - instabox task sandboxes use the VM's own network where no credential is due: public hosts such as npm (for agents without an `egress` list), and `git clone` and `git fetch` from GitHub, private repositories included once you store a read-only token (`instabox secrets set ANCHI_GITHUB_READ --host github.com`). Your computer still allows and audits each one. Before, every byte crossed your own line twice ([Host placement](docs/HOST_PLACEMENT.md#agents-in-task-sandboxes)).
 - The desktop app's agent list keeps your agents apart from the temporary ones: a connected machine's agents are always shown, and task agents made from roles appear under **Local tasks** and **Remote tasks** while they work, with the job they belong to. A sandbox that could not be removed, or a write that waits for you, comes first. **Show all** lists the rest, those of machines that are off included.

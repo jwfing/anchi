@@ -14,7 +14,6 @@ import {
 /** Bytes of runner output accepted per turn before the cell is ended. */
 export const TURN_MAX_BYTES = 64 * 1024 * 1024;
 export const READY_TIMEOUT_MS = 90_000;
-export const TURN_TIMEOUT_MS = 60 * 60_000;
 const STDERR_KEEP = 8 * 1024;
 /** What the user can do about guest errors that stop a cell from starting. */
 const START_HINTS: Record<string, string> = {
@@ -182,8 +181,11 @@ export class CellSession extends EventEmitter<{ exit: [string] }> {
     if (!this.closed) this.child.stdin.write(encodeFrame(cmd));
   }
 
-  /** Runs one turn; yields its events. Throws if the cell dies or misbehaves. */
-  async *run(req: TurnRequest, timeoutMs = TURN_TIMEOUT_MS): AsyncGenerator<RuntimeEvent> {
+  /**
+   * Runs one turn; yields its events. Throws if the cell dies or misbehaves. The caller limits
+   * its time.
+   */
+  async *run(req: TurnRequest): AsyncGenerator<RuntimeEvent> {
     await this.ready;
     if (this.current) throw new Error('a turn is already running in this cell');
     if (this.closed) throw new Error(`cell is closed: ${this.exitReason}`);
@@ -207,10 +209,6 @@ export class CellSession extends EventEmitter<{ exit: [string] }> {
         notify();
       },
     };
-    const timer = setTimeout(() => {
-      this.cancel(req.turn);
-      this.current?.end(false, 'turn timed out');
-    }, timeoutMs);
     this.send({
       type: 'run',
       turn: req.turn,
@@ -226,7 +224,6 @@ export class CellSession extends EventEmitter<{ exit: [string] }> {
       }
       if (done.reason) throw new Error(done.reason);
     } finally {
-      clearTimeout(timer);
       this.current = undefined;
     }
   }

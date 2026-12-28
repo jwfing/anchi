@@ -679,6 +679,45 @@ describe('daemon tasks', () => {
     expect(done.result).toMatch(/turn timed out/);
   });
 
+  it('does not count the time a turn waits for a task it delegated', async () => {
+    write('agents/lead.yaml', 'runtime: codex\ndelegates: [dev]\n');
+    const { client } = await start(60_000, 900);
+    const lead = await client.call('tasks.create', {
+      agentId: 'lead',
+      text: 'call anchi_delegate_task {"agent":"dev","task":"hang"}',
+    });
+    // The child works all the time, so its own limit ends it; its parent only waited.
+    const done = await client.call('tasks.wait', { taskId: lead.id });
+    const child = (await client.call('tasks.tree', { taskId: lead.id })).find(
+      (t) => t.id !== lead.id,
+    )!;
+    expect(child.result).toMatch(/turn timed out/);
+    expect(child.startedAt! - done.startedAt!).toBeLessThan(900);
+    expect(done.finishedAt! - done.startedAt!).toBeGreaterThan(900);
+    expect(done).toMatchObject({ status: 'done' });
+  });
+
+  it('goes on counting once the wait is over', async () => {
+    write('agents/lead.yaml', 'runtime: codex\ndelegates: [dev]\n');
+    const { client, daemon } = await start(60_000, 600);
+    const lead = await client.call('tasks.create', { agentId: 'lead', text: 'hang' });
+    const hub = daemon.hub as unknown as {
+      block(id: string): () => void;
+      clocks: Map<string, unknown>;
+    };
+    await expect.poll(() => hub.clocks.has(lead.id)).toBe(true);
+    const release = [hub.block(lead.id), hub.block(lead.id)];
+    await new Promise((r) => setTimeout(r, 800));
+    release[0]!();
+    release[0]!();
+    await new Promise((r) => setTimeout(r, 200));
+    expect((await client.call('tasks.get', { taskId: lead.id })).status).toBe('running');
+    release[1]!();
+    const done = await client.call('tasks.wait', { taskId: lead.id });
+    expect(done).toMatchObject({ status: 'failed' });
+    expect(done.result).toMatch(/turn timed out/);
+  });
+
   it('runs a failed task again, continuing its session or starting over', async () => {
     transport.mode = 'bad-frame';
     const { client } = await start();
