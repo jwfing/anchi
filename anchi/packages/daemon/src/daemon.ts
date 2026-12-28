@@ -616,6 +616,7 @@ export class Daemon {
         registrar: hostRegistrar(vm.client),
         log: this.log,
         exists: (task) => this.store.getTask(task) !== undefined,
+        keeps: (task) => this.hub.keepsFiles(task),
         notice: (task, text) => {
           if (!this.stopping) this.hub.notice(task, text);
         },
@@ -796,6 +797,7 @@ export class Daemon {
       layout: opts.layout,
       store: this.store,
       guest: this.guest,
+      files: () => (this.vm instanceof HostTransport ? this.vm.sandboxes : undefined),
       idleMs: opts.idleMs,
       roomWaitMs: opts.roomWaitMs,
       maxCells: () => this.maxCells(),

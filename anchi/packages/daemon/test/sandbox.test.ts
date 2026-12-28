@@ -114,6 +114,7 @@ describe('cells in sandboxes', () => {
   let registered: SandboxCell[];
   const paths = () => hostPaths({ root: dir } as Parameters<typeof hostPaths>[0]);
 
+  let keeps = true;
   const make = () =>
     new SandboxCells({
       paths: paths(),
@@ -122,6 +123,7 @@ describe('cells in sandboxes', () => {
       backends: { sbx: backend },
       saveTimeoutMs: 5000,
       exists: (task) => !deleted.has(task),
+      keeps: () => keeps,
       notice: (task, text) => void notices.push(`${task}: ${text}`),
       registrar: {
         register: async (c) => {
@@ -355,6 +357,72 @@ describe('cells in sandboxes', () => {
     expect(calls.slice(3)).toEqual(['unregister', 'save']);
     expect(notices.join()).toContain('it took too long');
     expect(readdirSync(join(dir, 'host/homes'))).toEqual([]);
+  });
+
+  describe('a task that does not keep its files', () => {
+    beforeEach(() => void (keeps = false));
+    afterEach(() => void (keeps = true));
+    const homes = () =>
+      existsSync(join(dir, 'host/homes')) ? readdirSync(join(dir, 'host/homes')) : [];
+
+    it('goes with its sandbox, and the next one starts empty', async () => {
+      const session = new CellSession('dev', start());
+      await session.ready;
+      expect(cells.discards('dev')).toBe(true);
+      writeFileSync(join(backend.home(boxes()[0]!), 'left'), 'x');
+      session.close();
+      await session.exited();
+      expect(calls.slice(3)).toEqual(['unregister', 'destroy']);
+      expect(homes()).toEqual([]);
+      expect(cells.saved('dev')).toBe(false);
+      calls.length = 0;
+      const again = new CellSession('dev', start());
+      await again.ready;
+      expect(calls).toEqual(['register', 'create', 'runner']);
+      again.close();
+      await again.exited();
+    });
+
+    it('is not saved after a crash either', async () => {
+      const session = new CellSession('dev', start());
+      await session.ready;
+      calls.length = 0;
+      cells = make();
+      await guest.reap();
+      await expect.poll(() => cells.left().length + cells.list().length).toBe(0);
+      expect(calls).toEqual(['destroy']);
+      expect(homes()).toEqual([]);
+      session.close();
+      await session.exited();
+    });
+
+    it('leaves nothing here after a scan', async () => {
+      const session = new CellSession('dev', start());
+      await session.ready;
+      await guest.scan('dev');
+      expect(calls.slice(-2)).toEqual(['save', 'sandbox.scan']);
+      expect(homes()).toEqual([]);
+      session.close();
+      await session.exited();
+    });
+
+    it('goes on being saved when it was before', async () => {
+      keeps = true;
+      const first = new CellSession('dev', start());
+      await first.ready;
+      first.close();
+      await first.exited();
+      keeps = false;
+      calls.length = 0;
+      const second = new CellSession('dev', start());
+      await second.ready;
+      expect(cells.discards('dev')).toBe(false);
+      second.close();
+      await second.exited();
+      expect(calls).toContain('restore');
+      expect(calls.slice(-3)).toEqual(['unregister', 'save', 'destroy']);
+      expect(homes()).toEqual(['dev.tgz']);
+    });
   });
 
   it('says that a sandbox could not be removed, and tries again', async () => {

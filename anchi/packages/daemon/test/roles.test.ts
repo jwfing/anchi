@@ -14,16 +14,22 @@ let root: string;
 let store: Store;
 let hub: Hub;
 let starts: string[][];
+let execs: string[][];
+/** The fake runner reads only the first line of its input. */
+let firstLine: string;
+/** As task sandboxes report it; undefined: every home is kept. */
+let files: { saved: () => boolean; discards: () => boolean } | undefined;
 
 class Transport implements GuestTransport {
   spawn(args: string[]) {
     starts.push(args);
     return spawn(process.execPath, [RUNNER], {
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, FAKE_FIRST_LINE: '1' },
+      env: { ...process.env, FAKE_FIRST_LINE: firstLine },
     });
   }
   async exec(args: string[]): Promise<ExecResult> {
+    execs.push(args);
     const value =
       args[0] === 'anchi-image'
         ? { present: true }
@@ -55,8 +61,16 @@ beforeEach(() => {
   write('agents/lead.yaml', 'runtime: codex\nroles: [dev, reviewer, sysop]\n');
   write('agents/other.yaml', 'runtime: codex\ndelegates: [dev]\n');
   starts = [];
+  execs = [];
+  firstLine = '1';
+  files = undefined;
   store = new Store(join(root, 'anchi.db'));
-  hub = new Hub({ layout: homeLayout(root), store, guest: new Guest(new Transport()) });
+  hub = new Hub({
+    layout: homeLayout(root),
+    store,
+    guest: new Guest(new Transport()),
+    files: () => files,
+  });
 });
 afterEach(async () => {
   await hub.shutdown();
@@ -172,4 +186,45 @@ it('lists roles with what is wrong, and an agent of the same id hides one', asyn
   expect(by.sysop.error).toBeTruthy();
   expect(by.dev.error).toMatch(/an agent is named dev too/);
   expect((await turn('anchi_spawn', { role: 'dev', task: 'x' })).error).toMatch(/no role dev/);
+});
+
+it('keeps files only where an agent, a role or a conductor asks for it', async () => {
+  write('roles/sysop.yaml', 'keepFiles: true\n');
+  const keeps = async (args: object) =>
+    hub.keepsFiles((await turn('anchi_spawn', { task: 'x', ...args })).result.task);
+  expect(await keeps({ role: 'dev' })).toBe(false);
+  expect(await keeps({ role: 'dev', keep_files: true })).toBe(true);
+  expect(await keeps({ role: 'sysop' })).toBe(true);
+  expect(hub.keepsFiles((await turn('anchi_list_roles', {})).id)).toBe(false);
+  write('agents/lead.yaml', 'runtime: codex\nroles: [dev]\nkeepFiles: true\n');
+  hub.reload();
+  expect(hub.keepsFiles((await turn('anchi_list_roles', {})).id)).toBe(true);
+});
+
+it('starts a task again from its record when its files went with the sandbox', async () => {
+  firstLine = '';
+  files = { saved: () => false, discards: () => true };
+  const say = async (text: string, id?: string) => {
+    const task = id ? hub.sendTask(id, text) : hub.createTask('lead', text);
+    await hub.wait(task.id);
+    const last = store.events(task.id).findLast((e) => e.event.type === 'message')!.event;
+    return { id: task.id, said: last.type === 'message' ? last.text : '' };
+  };
+  const { id, said } = await say('develop it');
+  expect(said).toContain('resume=-');
+  // In the same sandbox it goes on in its session.
+  expect((await say('and this', id)).said).toMatch(/resume=thread-1: and this/);
+  await hub.closeCell(id, 'idle');
+  expect(execs.filter((a) => a[1] === 'scan')).toEqual([]);
+  const again = (await say('fix the review', id)).said;
+  expect(again).toMatch(/resume=-: You worked on this task before/);
+  expect(again).toMatch(/<first-request>\ndevelop it\n<\/first-request>/);
+  expect(again).toMatch(/<your-last-answer>\nturn 2 .*and this/);
+  expect(again).toContain('The new message:\n\nfix the review');
+  expect((await say('more', id)).said).toMatch(/resume=thread-1: more/);
+  // A home that was saved comes back with its session, and is scanned.
+  files = { saved: () => true, discards: () => false };
+  await hub.closeCell(id, 'idle');
+  expect(execs.filter((a) => a[1] === 'scan')).toHaveLength(1);
+  expect((await say('last', id)).said).toMatch(/resume=thread-1: last/);
 });

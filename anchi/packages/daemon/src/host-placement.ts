@@ -186,7 +186,11 @@ export async function hostExec(
           return ok(sandboxes.setSkills(fourth, input().files));
         if (second === 'scan') {
           await sandboxes.checkpoint(third);
-          return ok(await call({ op: 'sandbox.scan', task: third }));
+          try {
+            return ok(await call({ op: 'sandbox.scan', task: third }));
+          } finally {
+            sandboxes.scanned(third);
+          }
         }
       }
       if (second === 'quota') return ok(await call({ op: 'quota' }));

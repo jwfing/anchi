@@ -132,6 +132,8 @@ interface Box {
 interface Live extends Box {
   agent: string;
   running?: RunningSandbox;
+  /** Its home is saved at the end; false: it goes with the sandbox. */
+  keep?: boolean;
   /** Ends a start that is still under way. */
   cancel?: () => void;
   /** Resolves when the sandbox is gone. */
@@ -146,7 +148,8 @@ interface Trace {
    * Its home is the task's latest work, to be saved before it is removed, even if it was saved
    * already: processes in it may have written since. Not before the runner started: until then
    * the home may not have been put back, and saving it would replace the task's work with
-   * nothing. Not once a later sandbox of the task has taken over.
+   * nothing. Not once a later sandbox of the task has taken over. Never for a task that does
+   * not keep its files.
    */
   unsaved: boolean;
 }
@@ -160,6 +163,8 @@ export interface SandboxCellsOptions {
   notice?: (task: string, text: string) => void;
   /** Whether a task still exists: the files of one that was deleted are not saved. */
   exists?: (task: string) => boolean;
+  /** Whether a task's home is saved when its sandbox ends (default: it is). */
+  keeps?: (task: string) => boolean;
   saveTimeoutMs?: number;
   /** Replaced by tests. */
   backends?: Partial<Record<BackendName, SandboxBackend>>;
@@ -276,6 +281,8 @@ export class SandboxCells {
           this.log(`sandbox ${old} not removed: ${err.message}`),
         );
       }
+      // One saved before goes on being saved: the older copy would come back instead.
+      live.keep = this.saved(task) || (this.opts.keeps?.(task) ?? true);
       const tools = sandboxTools(cell.runtime, backend.arch);
       if (backend.localTools) await this.cache.ensure(tools);
       if (child.cancelled) throw new GuestError('SANDBOX_CANCELLED');
@@ -291,7 +298,7 @@ export class SandboxCells {
           pack: () => this.pack(agent),
           restore: () => this.restore(task, live),
           // Until the runner was given work, the home is the saved one, or empty.
-          save: () => (begun ? this.finalSave(task, live) : Promise.resolve()),
+          save: () => (begun && live.keep ? this.finalSave(task, live) : Promise.resolve()),
         },
         (line) => {
           this.log(line);
@@ -305,7 +312,7 @@ export class SandboxCells {
       // The new sandbox has the task's work from here on, and any older one does not: one write.
       const records = Object.entries(this.records()).map(([other, trace]): [string, Trace] => [
         other,
-        trace.task === task ? { ...trace, unsaved: other === id } : trace,
+        trace.task === task ? { ...trace, unsaved: other === id && live.keep === true } : trace,
       ]);
       try {
         this.writeRecords(Object.fromEntries(records));
@@ -469,6 +476,16 @@ export class SandboxCells {
     return join(this.opts.paths.homes, `${task}.tgz`);
   }
 
+  /** Its home was saved here, so a new sandbox of it has it back. */
+  saved(task: string): boolean {
+    return existsSync(this.home(task));
+  }
+
+  /** Its live sandbox goes with everything in it. */
+  discards(task: string): boolean {
+    return this.live.get(task)?.keep === false;
+  }
+
   /** The home as the sandbox packs it. Kept as it is: this computer never unpacks it. */
   private save(task: string, live: Box): Promise<void> {
     live.saving ??= this.saveHome(task, live).finally(() => (live.saving = undefined));
@@ -560,6 +577,11 @@ export class SandboxCells {
     const live = this.live.get(task);
     if (!live?.running) throw new GuestError('CELL_NOT_RUNNING');
     await this.save(task, live);
+  }
+
+  /** After the scan of a checkpoint: a home that is not kept was here only for that. */
+  scanned(task: string): void {
+    if (this.discards(task)) this.dropHome(task);
   }
 
   /**
