@@ -905,6 +905,11 @@ export interface Methods {
     { roleId: string; patch: RolePatch; apply?: boolean; base?: string },
     RoleUpdate,
   ];
+  /** A new role, with a file of its own; as `roles.update`, only checked without `apply`. */
+  'roles.create': [
+    { roleId: string; patch: RolePatch; apply?: boolean; base?: string },
+    RoleUpdate,
+  ];
   'workflows.list': [Record<string, never>, WorkflowInfo[]];
   /** Starts a run; each step's task gets the access its step names, not its agent's. */
   'workflows.start': [{ workflow: string; input?: Record<string, string> }, WorkflowRun];

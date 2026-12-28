@@ -21,7 +21,7 @@ Start it like any agent: open it in the desktop app and write to it, or `anchi r
 
 ## Roles
 
-`anchi roles` lists them, and so does **Settings → Roles** in the [desktop app](DESKTOP.md), where you can change a role's description, AI accounts, models, access and instructions. `dev`, `reviewer` and `sysop` are shipped. A file in `~/.anchi/roles/<id>.yaml` adds a role, or changes a shipped one: each field it sets replaces the shipped field as a whole.
+`anchi roles` lists them, and so does **Settings → Roles** in the [desktop app](DESKTOP.md), where you can change a role's description, AI accounts, models, access and instructions. **New role** there makes one of your own, empty or as a copy of another; give it to an agent under the agent's **Access**. `dev`, `reviewer` and `sysop` are shipped. A file in `~/.anchi/roles/<id>.yaml` adds a role, or changes a shipped one: each field it sets replaces the shipped field as a whole.
 
 ```yaml
 # ~/.anchi/roles/reviewer.yaml — the shipped prompt and access, with your rules

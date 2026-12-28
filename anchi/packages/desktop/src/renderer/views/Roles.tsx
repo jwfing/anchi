@@ -76,7 +76,20 @@ export function RoleChoices({
 /** Settings → Roles: the kinds of task agent conductors make, and one role's settings. */
 export function Roles({ role, onOpen }: { role?: string; onOpen: (id?: string) => void }) {
   const { roles, refresh } = useRoles();
+  const [making, setMaking] = useState(false);
   const chosen = roles?.find((r) => r.id === role);
+  if (making && roles)
+    return (
+      <RoleEditor
+        roles={roles}
+        onBack={() => setMaking(false)}
+        onMade={(id) => {
+          setMaking(false);
+          refresh();
+          onOpen(id);
+        }}
+      />
+    );
   if (chosen)
     return (
       <RoleEditor
@@ -90,6 +103,16 @@ export function Roles({ role, onOpen }: { role?: string; onOpen: (id?: string) =
     );
   return (
     <section className="card">
+      {!!roles?.length && (
+        <div className="row between">
+          <span className="small muted">
+            Which agents may use a role is set per agent, under Access.
+          </span>
+          <button type="button" className="btn btn-primary" onClick={() => setMaking(true)}>
+            New role
+          </button>
+        </div>
+      )}
       {!roles && <p className="small muted">Loading…</p>}
       {roles && !roles.length && (
         <p className="small muted">This machine’s Anchi has no roles yet. Update it to use them.</p>
@@ -112,10 +135,7 @@ export function Roles({ role, onOpen }: { role?: string; onOpen: (id?: string) =
           </button>
         </div>
       ))}
-      <p className="small muted">
-        A file in ~/.anchi/roles adds a role. Which agents may use a role is set per agent, under
-        Access.
-      </p>
+      <p className="small muted">Your roles are files in ~/.anchi/roles.</p>
     </section>
   );
 }
@@ -134,22 +154,59 @@ export function rolePatch(
 
 const RUNTIMES: RuntimeId[] = ['claude-code', 'codex'];
 
-function RoleEditor({ role, onBack }: { role: RoleInfo; onBack: () => void }) {
+const EMPTY: RoleSettings = {
+  id: '',
+  current: { description: '', runtimes: ['claude-code'], models: {}, access: {}, prompt: '' },
+  rules: [],
+  skills: [],
+  keepFiles: false,
+};
+
+/** What `roles.create` is sent: every field that says something. */
+export function newRolePatch(draft: RoleSettings['current']): RolePatch {
+  const { runtimes, prompt, description, models, access } = draft;
+  return {
+    ...(description.trim() ? { description: description.trim() } : {}),
+    runtimes,
+    ...(Object.keys(models).length ? { models } : {}),
+    ...(Object.keys(access).length ? { access } : {}),
+    ...(prompt.trim() ? { prompt } : {}),
+  };
+}
+
+/** One role's settings, or with `roles` instead of `role` those of a new one. */
+export function RoleEditor({
+  role,
+  roles = [],
+  onBack,
+  onMade,
+}: {
+  role?: RoleInfo;
+  roles?: RoleInfo[];
+  onBack: () => void;
+  onMade?: (id: string) => void;
+}) {
   const { act, call, model } = useApp();
-  const [settings, setSettings] = useState<RoleSettings>();
-  const [draft, setDraft] = useState<RoleSettings['current']>();
+  const [settings, setSettings] = useState<RoleSettings | undefined>(role ? undefined : EMPTY);
+  const [draft, setDraft] = useState<RoleSettings['current'] | undefined>(
+    role ? undefined : EMPTY.current,
+  );
+  const [newId, setNewId] = useState('');
+  const [from, setFrom] = useState('');
   const [review, setReview] = useState<RoleUpdate>();
   const [failed, setFailed] = useState('');
+  const id = role?.id;
   const load = useCallback(() => {
+    if (!id) return;
     setFailed('');
-    void call('roles.get', { roleId: role.id })
+    void call('roles.get', { roleId: id })
       .then((s) => {
         setSettings(s);
         setDraft(s.current);
         setReview(undefined);
       })
       .catch((err: unknown) => setFailed(message(err)));
-  }, [call, role.id]);
+  }, [call, id]);
   useEffect(load, [load]);
   const back = (
     <div className="row">
@@ -163,11 +220,11 @@ function RoleEditor({ role, onBack }: { role: RoleInfo; onBack: () => void }) {
       <>
         {back}
         <section className="card">
-          <h2>{sanitizeLine(role.id)}</h2>
+          <h2>{sanitizeLine(role?.id ?? '')}</h2>
           {failed ? (
             <div className="banner banner-error">
               This role cannot be used
-              {role.file ? ` until ${sanitizeLine(role.file)} is fixed` : ''}:{' '}
+              {role?.file ? ` until ${sanitizeLine(role.file)} is fixed` : ''}:{' '}
               {sanitizeLine(failed)}
             </div>
           ) : (
@@ -177,8 +234,11 @@ function RoleEditor({ role, onBack }: { role: RoleInfo; onBack: () => void }) {
       </>
     );
   const { current } = settings;
-  const patch = rolePatch(current, draft);
-  const changes = Object.keys(patch).length;
+  const patch = role ? rolePatch(current, draft) : newRolePatch(draft);
+  const changes = role ? Object.keys(patch).length : 0;
+  const target = role?.id ?? newId;
+  const ready = role ? changes > 0 : !!newId && !!draft.prompt.trim();
+  const method = role ? 'roles.update' : 'roles.create';
   const edit = (next: Partial<RoleSettings['current']>) => {
     setDraft({ ...draft, ...next });
     setReview(undefined);
@@ -202,12 +262,65 @@ function RoleEditor({ role, onBack }: { role: RoleInfo; onBack: () => void }) {
       {back}
       <section className="card">
         <div className="row between">
-          <h2>{sanitizeLine(role.id)}</h2>
-          <span className={`tag ${settings.file ? 'tag-ok' : 'tag-off'}`}>
-            {settings.file ? 'Yours' : 'As shipped'}
-          </span>
+          <h2>{role ? sanitizeLine(role.id) : 'New role'}</h2>
+          {role && (
+            <span className={`tag ${settings.file ? 'tag-ok' : 'tag-off'}`}>
+              {settings.file ? 'Yours' : 'As shipped'}
+            </span>
+          )}
         </div>
-        {role.error && <div className="banner banner-warn">{sanitizeLine(role.error)}</div>}
+        {!role && (
+          <div className="row gap role-new">
+            <label className="field grow">
+              <span className="small strong">Name</span>
+              <input
+                value={newId}
+                placeholder="designer"
+                maxLength={40}
+                spellCheck={false}
+                onChange={(e) => {
+                  setNewId(e.target.value.toLowerCase().replace(/[\s_]+/g, '-'));
+                  setReview(undefined);
+                }}
+              />
+            </label>
+            <label className="field grow">
+              <span className="small strong">Start from</span>
+              <select
+                value={from}
+                onChange={(e) => {
+                  const source = e.target.value;
+                  if (!source) {
+                    setFrom('');
+                    return edit(EMPTY.current);
+                  }
+                  void act(() => call('roles.get', { roleId: source })).then((s) => {
+                    if (!s) return;
+                    setFrom(source);
+                    // Conductors tell roles apart by it.
+                    edit({ ...s.current, description: '' });
+                  });
+                }}
+              >
+                <option value="">An empty role</option>
+                {roles
+                  .filter((r) => r.runtimes.length)
+                  .map((r) => (
+                    <option key={r.id} value={r.id}>
+                      A copy of {sanitizeLine(r.id)}
+                    </option>
+                  ))}
+              </select>
+            </label>
+          </div>
+        )}
+        {from && (
+          <p className="small muted">
+            Copies what this page shows but the description. Rules per repository, skills and limits
+            of {sanitizeLine(from)} stay with it.
+          </p>
+        )}
+        {role?.error && <div className="banner banner-warn">{sanitizeLine(role.error)}</div>}
         <label className="field">
           <span className="small strong">Description</span>
           <input
@@ -332,7 +445,7 @@ function RoleEditor({ role, onBack }: { role: RoleInfo; onBack: () => void }) {
         </label>
       </section>
 
-      <section className="card">
+      <section className="card" hidden={!role}>
         <h2>
           Set in the role file <span className="small muted normal">· read-only here</span>
         </h2>
@@ -377,20 +490,25 @@ function RoleEditor({ role, onBack }: { role: RoleInfo; onBack: () => void }) {
       <div className="save-bar role-save">
         <span className={`dot ${changes ? 'dot-approval' : 'dot-off'}`} />
         <span className="small muted grow">
-          {changes
-            ? `${changes} ${changes === 1 ? 'change' : 'changes'} not saved`
-            : 'Changes hold for new task agents; less access also for those that run.'}
+          {!role
+            ? newId && !draft.prompt.trim()
+              ? 'Write its instructions first.'
+              : 'A new role is used by no one until you give it to an agent, under its Access.'
+            : changes
+              ? `${changes} ${changes === 1 ? 'change' : 'changes'} not saved`
+              : 'Changes hold for new task agents; less access also for those that run.'}
         </span>
         <button
           type="button"
           className="btn"
-          disabled={!changes}
+          disabled={!!role && !changes}
           onClick={() => {
+            if (!role) return onBack();
             setDraft(current);
             setReview(undefined);
           }}
         >
-          Discard changes
+          {role ? 'Discard changes' : 'Cancel'}
         </button>
         {review ? (
           <button
@@ -400,30 +518,28 @@ function RoleEditor({ role, onBack }: { role: RoleInfo; onBack: () => void }) {
             onClick={() =>
               void act(
                 () =>
-                  call('roles.update', {
-                    roleId: role.id,
+                  call(method, {
+                    roleId: target,
                     patch,
                     apply: true,
                     base: review.base,
                   }),
-                `Role ${role.id} saved`,
-              ).then((done) => done?.applied && load())
+                role ? `Role ${role.id} saved` : `Role ${target} made`,
+              ).then((done) => done?.applied && (role ? load() : onMade?.(target)))
             }
           >
-            Apply
+            {role ? 'Apply' : 'Make the role'}
           </button>
         ) : (
           <button
             type="button"
             className="btn btn-primary"
-            disabled={!changes}
+            disabled={!ready}
             onClick={() =>
-              void act(() => call('roles.update', { roleId: role.id, patch })).then(
-                (r) => r && setReview(r),
-              )
+              void act(() => call(method, { roleId: target, patch })).then((r) => r && setReview(r))
             }
           >
-            Review changes
+            {role ? 'Review changes' : 'Review'}
           </button>
         )}
       </div>
