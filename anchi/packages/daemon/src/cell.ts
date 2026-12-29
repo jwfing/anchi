@@ -28,9 +28,11 @@ const START_HINTS: Record<string, string> = {
     'too many cells are alive in the guest; try again when a task finishes (after updating Anchi, `anchi setup install` raises the guest’s limit)',
   EGRESS_UNAVAILABLE: 'the egress proxy is not running; run `anchi setup install`',
   SBX_UNAVAILABLE: 'install Docker Sandboxes and sign in: `sbx login`',
+  SBX_SIGNED_OUT: 'Docker Sandboxes is not signed in; run `sbx login`',
   SBX_SSH_AGENT_FORWARDING:
     'sandboxes could sign with your SSH keys; run `sbx settings set ssh.agentForwardingEnabled false`, then `sbx daemon restart`',
   INSTABOX_UNAVAILABLE: 'install the instabox CLI and sign in: `instabox login`',
+  INSTABOX_SIGNED_OUT: 'instabox is not signed in; run `instabox login`',
   SANDBOX_HOME_NOT_SAVED:
     'the files of the last turn are still in its sandbox and could not be saved; free disk space or make them smaller than 1 GB (docs/HOST_PLACEMENT.md), then continue the task. Deleting the task discards them',
   SANDBOX_IMAGE_UNSUPPORTED:

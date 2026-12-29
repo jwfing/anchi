@@ -85,7 +85,9 @@ export class InstaboxBackend implements SandboxBackend {
     const r = await this.run(['whoami', '--json']).catch((err: Error) => {
       throw new GuestError('INSTABOX_UNAVAILABLE', err.message);
     });
-    if (r.code !== 0) throw new GuestError('INSTABOX_UNAVAILABLE', 'run `instabox login`');
+    // Its exit code for a missing, ended or refused login.
+    if (r.code === 3) throw new GuestError('INSTABOX_SIGNED_OUT');
+    if (r.code !== 0) throw new GuestError('INSTABOX_UNAVAILABLE', r.stderr.trim().slice(-300));
   }
 
   /**

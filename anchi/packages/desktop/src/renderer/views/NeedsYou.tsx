@@ -1,13 +1,14 @@
 import { sanitizeLine } from '@anchi/core/sanitize';
-import type { Approval } from '@anchi/protocol';
+import type { Approval, SandboxPlaceStatus } from '@anchi/protocol';
 import { useMemo, useState } from 'react';
 import type { ReleaseUpdate, ServerState } from '../api.ts';
 import { useApp } from '../App.tsx';
-import { message } from '../api.ts';
+import { message, SIGN_IN } from '../api.ts';
 import type { Model } from '../model.ts';
 import { Icon, type IconName } from '../ui.tsx';
 import { onHost, roomDown, vaultLocked, vaultUnlocked } from '../vault.tsx';
 import { ApprovalCard } from './Approvals.tsx';
+import { BACKEND } from './Sandboxes.tsx';
 
 /** Something other than a held write that waits for the user. */
 export type Notice =
@@ -17,6 +18,8 @@ export type Notice =
   | { kind: 'connection'; error?: string }
   /** A finished task whose cloud sandbox is still there, and billed. */
   | { kind: 'sandbox'; agent: string; task: string; title: string }
+  /** No sandbox can be made in this place until the user signs in again. */
+  | { kind: 'signin'; place: 'local' | 'remote'; backend: SandboxPlaceStatus['backend'] }
   | { kind: 'aws'; profile: string; command: string | null }
   | { kind: 'upgrade'; version: string }
   | { kind: 'update'; update: ReleaseUpdate };
@@ -53,6 +56,8 @@ export function attention(
       const aws = setup.connectors?.find((c) => c.id === 'aws')?.loginEnded;
       if (aws) notices.push({ kind: 'aws', ...aws });
     }
+    for (const { place, backend, signedOut } of model.places ?? [])
+      if (signedOut) notices.push({ kind: 'signin', place, backend });
     for (const agent of model.agents)
       for (const task of agent.kept ?? [])
         if (agent.remoteTasks?.includes(task))
@@ -108,7 +113,13 @@ export function NeedsYouView({
         ))}
         {notices.map((n) => (
           <NoticeCard
-            key={n.kind === 'sandbox' ? `sandbox:${n.task}` : n.kind}
+            key={
+              n.kind === 'sandbox'
+                ? `sandbox:${n.task}`
+                : n.kind === 'signin'
+                  ? `signin:${n.backend}`
+                  : n.kind
+            }
             notice={n}
             onPostpone={onPostpone}
           />
@@ -208,6 +219,25 @@ function NoticeCard({ notice: n, onPostpone }: { notice: Notice; onPostpone: () 
           onClick={() => setView({ kind: 'agent', agentId: n.agent, taskId: n.task })}
         >
           Open the task
+        </button>
+      );
+      break;
+    case 'signin':
+      icon = 'key';
+      title = `${BACKEND[n.backend]} needs you to sign in`;
+      detail = `No task can start ${n.place === 'local' ? 'on this computer' : 'in the cloud'} until then. Run ${SIGN_IN[n.backend]} in a terminal. Anchi notices within a minute.`;
+      actions = (
+        <button
+          type="button"
+          className="btn"
+          onClick={() =>
+            void act(async () => {
+              await window.anchi.copySandboxLogin(n.backend);
+              setCopied(true);
+            })
+          }
+        >
+          {copied ? 'Copied' : 'Copy command'}
         </button>
       );
       break;

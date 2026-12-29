@@ -395,18 +395,23 @@ export class SbxBackend implements SandboxBackend {
     private readonly limits = { cpus: 2, memory: '4g' },
   ) {}
 
-  private run(args: string[], timeoutMs = 60_000): Promise<ExecResult> {
-    return collect(
+  private async run(args: string[], timeoutMs = 60_000): Promise<ExecResult> {
+    const r = await collect(
       spawn(this.bin, ['--no-input', ...args], { stdio: ['pipe', 'pipe', 'pipe'] }),
       '',
       timeoutMs,
     );
+    // Docker can end the login at any time; every command then fails with this.
+    if (r.code !== 0 && /^error: not signed in to Docker/m.test(r.stderr))
+      throw new GuestError('SBX_SIGNED_OUT');
+    return r;
   }
 
   async check(): Promise<void> {
     const forwarding = await done(
       'SBX_UNAVAILABLE',
       this.run(['settings', 'get', 'ssh.agentForwardingEnabled']).catch((err: Error) => {
+        if (err instanceof GuestError) throw err;
         throw new GuestError('SBX_UNAVAILABLE', err.message);
       }),
     );

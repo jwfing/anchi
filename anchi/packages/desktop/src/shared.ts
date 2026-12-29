@@ -1,4 +1,10 @@
-import type { SkillAddResult } from '@anchi/protocol';
+import type { SandboxPlaceStatus, SkillAddResult } from '@anchi/protocol';
+
+/** The command that signs in to what makes a place's sandboxes. */
+export const SIGN_IN: Record<SandboxPlaceStatus['backend'], string> = {
+  sbx: 'sbx login',
+  instabox: 'instabox login',
+};
 
 /** What the window knows about its connection to the daemon on this computer. */
 export interface ServerState {
@@ -36,6 +42,8 @@ export interface AnchiApi {
   copyUpdateCommand(): Promise<void>;
   /** Copies the command that renews the AWS login. */
   copyAwsLogin(): Promise<void>;
+  /** Copies the backend's fixed sign-in command. */
+  copySandboxLogin(backend: SandboxPlaceStatus['backend']): Promise<void>;
   /** Whether the daemon starts at login. */
   loginStartup(): Promise<boolean>;
   /** Installs or removes the login item after a native dialog; returns the resulting state. */

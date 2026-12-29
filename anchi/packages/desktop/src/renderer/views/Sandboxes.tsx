@@ -9,7 +9,7 @@ const PLACE: Record<SandboxPlaceStatus['place'], string> = {
   remote: 'Cloud',
 };
 /** What a place is made with, in the user's words. */
-const BACKEND: Record<SandboxPlaceStatus['backend'], string> = {
+export const BACKEND: Record<SandboxPlaceStatus['backend'], string> = {
   sbx: 'Docker Sandboxes',
   instabox: 'instabox',
 };
