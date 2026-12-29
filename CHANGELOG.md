@@ -40,6 +40,7 @@ Follows the Keep a Changelog structure. The version comes from `anchi/package.js
 ### Fixed
 
 - Getting started, in the desktop app and in the terminal, made an agent `@dev`, which hides the role `dev` from every conductor; it no longer does, and making any agent with a role's name warns. It also no longer takes a role that has tasks for an agent of yours, to be given a first task.
+- A connection that a task sandbox cancelled just as it opened it could stop the daemon, which failed every running task. Such a connection is now ignored.
 - Codex in a task sandbox starts its turn at once. It first tried WebSockets, which Anchi's proxy does not carry, and showed "Reconnecting… 501" for about ten seconds before it went on over HTTPS.
 - Commits made in a task sandbox on your computer are authored by the linked GitHub account through its noreply address, as on a remote server. GitHub could not attribute them before, so services that check the author, such as Vercel, refused to deploy them. The agent stays the committer.
 - The audit log of the host placement recorded the access of a task held to `read` or `comment` as empty. The limits themselves were enforced.
