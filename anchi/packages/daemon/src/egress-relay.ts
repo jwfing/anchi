@@ -61,6 +61,9 @@ export function serveEgressRelay(
   };
   session.on('stream', (stream, headers) => {
     stream.on('error', () => {});
+    // Cancelled by the other end in the same read that opened it; answering it would throw, and
+    // nothing here would catch that.
+    if (stream.destroyed || stream.closed) return;
     if (headers[':method'] !== 'POST') return refuse(stream, 405);
     if (headers[':path'] === '/ready') {
       markReady();

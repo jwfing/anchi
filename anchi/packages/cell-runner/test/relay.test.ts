@@ -1,9 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync } from 'node:fs';
-import { connect as http2Connect } from 'node:http2';
+import { connect as http2Connect, constants } from 'node:http2';
 import { connect, createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Duplex } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
 import { MAX_CONNECTIONS, serveEgressRelay } from '../../daemon/src/egress-relay.ts';
 import { startSandboxRelay } from '../src/relay.ts';
@@ -126,6 +127,48 @@ describe('egress relay', () => {
     expect(await answer('proxy.sock')).toBe('proxy');
     expect(await answer('connectors/slack/api.sock')).toBe('slack');
     expect(['', 'refused']).toContain(await answer('connectors/gmail/api.sock'));
+  });
+
+  it('ignores a stream the sandbox cancels as it opens it', async () => {
+    let connections = 0;
+    const port = await listener((s) => {
+      connections++;
+      s.pipe(s);
+    });
+    const [hostSide, near] = await channel();
+    const [far, evil] = await channel();
+    // Between the two ends, so that a request and its reset reach the host in one read. The host's
+    // end is a stream over two pipes, as in the daemon: on a plain socket the reset comes later.
+    let held: Buffer[] | undefined;
+    far.on('data', (d: Buffer) => (held ? held.push(d) : near.write(d)));
+    near.pipe(far);
+    const host = serveEgressRelay(
+      Duplex.from({ readable: hostSide, writable: hostSide } as never),
+      () => connect(port, '127.0.0.1'),
+    );
+    cleanup.push(() => host.close());
+    const session = http2Connect('http://x', { createConnection: () => evil });
+    session.on('error', () => {});
+    await new Promise((resolve) => session.once('remoteSettings', resolve));
+    for (const path of ['/proxy', '/service/none', '/other']) {
+      held = [];
+      const stream = session.request({ ':method': 'POST', ':path': path });
+      stream.on('error', () => {});
+      const closed = new Promise((resolve) => stream.once('close', resolve));
+      stream.close(constants.NGHTTP2_CANCEL);
+      await closed;
+      // Time for both frames to arrive here.
+      await new Promise((r) => setTimeout(r, 30));
+      const both = Buffer.concat(held);
+      held = undefined;
+      near.write(both);
+    }
+    // The channel goes on, and nothing was opened for the cancelled ones.
+    const stream = session.request({ ':method': 'POST', ':path': '/proxy' });
+    const echoed = new Promise((resolve) => stream.once('data', (d: Buffer) => resolve(String(d))));
+    stream.write('still here');
+    expect(await echoed).toBe('still here');
+    expect(connections).toBe(1);
   });
 
   it('refuses any stream but the proxy, and more connections than its limit', async () => {
