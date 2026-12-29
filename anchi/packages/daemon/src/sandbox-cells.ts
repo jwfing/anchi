@@ -209,17 +209,22 @@ export class SandboxCells {
     const { settings } = this;
     return Promise.all(
       this.enabled().map(async (backend) => {
-        const problem = await this.backends[backend].check().then(
+        const failure = await this.backends[backend].check().then(
           () => undefined,
-          (err: unknown) =>
-            startHint(err instanceof GuestError ? err.code : '') ?? (err as Error).message,
+          (err: unknown) => {
+            const code = err instanceof GuestError ? err.code : '';
+            return {
+              problem: startHint(code) ?? (err as Error).message,
+              ...(code.endsWith('_SIGNED_OUT') ? { signedOut: true as const } : {}),
+            };
+          },
         );
         return {
           place: placeOf(backend),
           backend,
           default: settings.default === backend,
           agents: Object.keys(settings.agents).filter((id) => settings.agents[id] === backend),
-          ...(problem ? { problem } : {}),
+          ...failure,
         };
       }),
     );

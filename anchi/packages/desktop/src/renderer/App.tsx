@@ -191,8 +191,17 @@ function ModelSync({
       void call('setup.status')
         .then((status) => send({ type: 'setup', status }))
         .catch(() => undefined);
+    // Docker or instabox can end the user's login while nobody looks at the settings.
+    const places = () =>
+      void call('sandboxes.status')
+        .then((found) => send({ type: 'places', places: found }))
+        .catch(() => undefined);
     setup();
-    const timer = setInterval(setup, 60_000);
+    places();
+    const timer = setInterval(() => {
+      setup();
+      places();
+    }, 60_000);
     const offVault = onVaultUnlocked(setup);
     void Promise.all([
       call('agents.list').then((agents) => send({ type: 'agents', agents })),

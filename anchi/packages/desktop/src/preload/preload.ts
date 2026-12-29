@@ -25,6 +25,7 @@ const api: AnchiApi = {
   },
   copyUpdateCommand: () => ipcRenderer.invoke('anchi:copyUpdateCommand'),
   copyAwsLogin: () => ipcRenderer.invoke('anchi:copyAwsLogin'),
+  copySandboxLogin: (backend) => ipcRenderer.invoke('anchi:copySandboxLogin', backend),
   loginStartup: () => ipcRenderer.invoke('anchi:loginStartup'),
   setLoginStartup: (on) => ipcRenderer.invoke('anchi:setLoginStartup', on),
   addSkillFolder: () => ipcRenderer.invoke('anchi:addSkillFolder'),

@@ -22,7 +22,7 @@ import { switchLoginStartup } from './startup.ts';
 import { ReleaseUpdates } from './updates.ts';
 import { LOCAL_UPGRADE, runScript, Upgrade } from './upgrade.ts';
 import type { DaemonStatus, SetupStatus } from '@anchi/protocol';
-import type { ServerState } from '../shared.ts';
+import { type ServerState, SIGN_IN } from '../shared.ts';
 
 // Embedded by the build: the desktop's version is independent of the connected daemon.
 declare const ANCHI_DESKTOP_VERSION: string;
@@ -274,6 +274,11 @@ ipcMain.handle('anchi:copyAwsLogin', async (event) => {
   const command = status.connectors.find((c) => c.id === 'aws')?.loginEnded?.command;
   if (!command) throw new Error('the AWS login is back');
   clipboard.writeText(sanitizeLine(command));
+});
+ipcMain.handle('anchi:copySandboxLogin', (event, backend: unknown) => {
+  fromApp(event);
+  if (backend !== 'sbx' && backend !== 'instabox') throw new Error('unknown sandbox backend');
+  clipboard.writeText(SIGN_IN[backend]);
 });
 
 function createWindow() {

@@ -3,6 +3,7 @@ import type {
   Approval,
   BuilderProposal,
   RuntimeEvent,
+  SandboxPlaceStatus,
   SetupStatus,
   StoredEvent,
   TaskRow,
@@ -19,6 +20,8 @@ export interface Model {
   proposals: Record<string, BuilderProposal>;
   /** The daemon's setup status as last read: whether its vault is locked, what is connected. */
   setup?: SetupStatus;
+  /** The places tasks run in, as last checked. */
+  places?: SandboxPlaceStatus[];
 }
 
 export const EMPTY_MODEL: Model = {
@@ -37,7 +40,8 @@ export type Action =
   | { type: 'approvals'; approvals: Approval[] }
   | { type: 'proposal'; proposal: BuilderProposal }
   | { type: 'proposalDone'; proposalId: string }
-  | { type: 'setup'; status: SetupStatus };
+  | { type: 'setup'; status: SetupStatus }
+  | { type: 'places'; places: SandboxPlaceStatus[] };
 
 /** Adds events after the last one known; repeats and out-of-order pages are dropped. */
 function append(known: StoredEvent[] | undefined, more: StoredEvent[]): StoredEvent[] {
@@ -86,6 +90,8 @@ export function reduce(model: Model, action: Action): Model {
       };
     case 'setup':
       return { ...model, setup: action.status };
+    case 'places':
+      return { ...model, places: action.places };
     case 'proposalDone': {
       const proposals = Object.fromEntries(
         Object.entries(model.proposals).filter(([, p]) => p.id !== action.proposalId),

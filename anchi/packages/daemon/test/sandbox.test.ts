@@ -841,7 +841,7 @@ it('says for each place whether it can make sandboxes now, and what to do if not
     backends: {
       sbx: { check: async () => {} } as never,
       instabox: {
-        check: () => Promise.reject(new GuestError('INSTABOX_UNAVAILABLE', 'not signed in')),
+        check: () => Promise.reject(new GuestError('INSTABOX_SIGNED_OUT')),
       } as never,
     },
   });
@@ -852,7 +852,8 @@ it('says for each place whether it can make sandboxes now, and what to do if not
       backend: 'instabox',
       default: false,
       agents: ['dev'],
-      problem: 'install the instabox CLI and sign in: `instabox login`',
+      problem: 'instabox is not signed in; run `instabox login`',
+      signedOut: true,
     },
   ]);
 });
@@ -925,6 +926,27 @@ describe('the sbx backend', () => {
     const stale = new SbxBackend(fake('case "$*" in *SSH_AUTH_SOCK*) exit 1;; esac').bin);
     await expect(stale.create('t', [])).rejects.toThrow('SBX_SSH_AGENT_FORWARDING');
     await expect(new SbxBackend('/nonexistent/sbx').check()).rejects.toThrow('SBX_UNAVAILABLE');
+  });
+
+  it('tells an ended login from other failures, whatever it was doing', async () => {
+    const out = "printf 'error: not signed in to Docker\\n  try: sbx login\\n' >&2; exit 1";
+    const sbx = new SbxBackend(fake(out).bin);
+    for (const act of [
+      () => sbx.check(),
+      () => sbx.create('t', []),
+      () => sbx.destroy('t'),
+      () => sbx.exists('t'),
+    ])
+      await expect(act()).rejects.toMatchObject({ code: 'SBX_SIGNED_OUT' });
+    const other = new SbxBackend(fake('echo "error: no daemon" >&2; exit 1').bin);
+    await expect(other.check()).rejects.toMatchObject({ code: 'SBX_UNAVAILABLE' });
+    for (const [code, what] of [
+      [3, 'INSTABOX_SIGNED_OUT'],
+      [75, 'INSTABOX_UNAVAILABLE'],
+    ] as const)
+      await expect(
+        new InstaboxBackend(tmpdir(), fake(`exit ${code}`).bin).check(),
+      ).rejects.toMatchObject({ code: what });
   });
 
   it('creates a sandbox with nothing shared and no network', async () => {

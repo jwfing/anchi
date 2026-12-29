@@ -35,6 +35,7 @@ Follows the Keep a Changelog structure. The version comes from `anchi/package.js
 
 - The desktop app shows how a job hangs together. Above a task's conversation: the conductor that made it, a tree of every task on the job (each opens on a click, also under History), and whether it runs on this computer or a remote machine and keeps its files (`tasks.sandbox`). When a task's sandbox is gone, the reply box says that a reply goes on in an empty one. The tasks of a deleted role can still be read.
 - Needs you lists a remote sandbox that could not be removed and is still billed, and an AWS login that has ended, with the command that renews it (`loginEnded` in the connector status).
+- Needs you says when Docker Sandboxes or instabox needs you to sign in again, with the command (`signedOut` in `sandboxes.status`). Before, you learned it from the first task that failed.
 - **Settings → Roles → New role** makes a role of your own in the desktop app, empty or as a copy of another (`roles.create`). A name that a role or an agent has is refused, and access is confirmed in a system dialog.
 
 ### Fixed

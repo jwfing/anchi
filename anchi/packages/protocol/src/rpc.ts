@@ -337,6 +337,8 @@ export interface SandboxPlaceStatus {
   agents: string[];
   /** Why no sandbox can be made here now, with what to do; absent when it is ready. */
   problem?: string;
+  /** That problem is that the user is not signed in to the backend. */
+  signedOut?: true;
 }
 
 /** Secret-bearing connector input. Values travel only daemon → guest stdin → vault. */

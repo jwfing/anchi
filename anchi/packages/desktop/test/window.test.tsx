@@ -254,6 +254,19 @@ describe('needs you', () => {
     expect(away.notices).toEqual([]);
   });
 
+  it('adds a place whose login has ended, and no other problem of a place', () => {
+    const place = { default: true, agents: [], problem: 'x' };
+    const places = [
+      { ...place, place: 'local' as const, backend: 'sbx' as const, signedOut: true as const },
+      { ...place, place: 'remote' as const, backend: 'instabox' as const },
+    ];
+    const model = { ...EMPTY_MODEL, places };
+    expect(attention(model, local, null).notices).toEqual([
+      { kind: 'signin', place: 'local', backend: 'sbx' },
+    ]);
+    expect(attention(model, { status: 'connecting' }, null).notices).toEqual([]);
+  });
+
   it('adds a locked vault, a daemon that does not answer, and what can be upgraded', () => {
     const update = { currentVersion: '1.0.0', version: '9.9.9', url: 'https://example.com' };
     const kinds = (server: ServerState, model: Partial<Model> = {}) =>
